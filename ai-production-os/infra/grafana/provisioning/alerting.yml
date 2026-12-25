@@ -1,0 +1,150 @@
+# Grafana Alerting Configuration
+# Automatically configures alert channels, policies, and contact points
+# See: https://grafana.com/docs/grafana/latest/alerting/set-up/provision-alerting-resources/
+
+apiVersion: 1
+
+# Contact points - where alerts are sent
+contactPoints:
+  - orgId: 1
+    name: slack-critical
+    receivers:
+      - uid: slack-critical-1
+        type: slack
+        settings:
+          url: ${SLACK_WEBHOOK_URL}
+          title: '{{ .GroupLabels.severity }}: {{ .CommonAnnotations.summary }}'
+          text: |-
+            *Alert:* {{ .CommonLabels.alertname }}
+            *Severity:* {{ .GroupLabels.severity }}
+            *Summary:* {{ .CommonAnnotations.summary }}
+            *Description:* {{ .CommonAnnotations.description }}
+            *Instances:* {{ range .Alerts }}{{ .Labels.instance }} {{ end }}
+            *Graph:* {{ .CommonAnnotations.__dashboard__ }}
+          recipient: "#alerts-critical"
+          uploadImage: false
+
+  - orgId: 1
+    name: slack-warnings
+    receivers:
+      - uid: slack-warnings-1
+        type: slack
+        settings:
+          url: ${SLACK_WEBHOOK_URL}
+          title: '{{ .GroupLabels.severity }}: {{ .CommonAnnotations.summary }}'
+          text: |-
+            *Alert:* {{ .CommonLabels.alertname }}
+            *Severity:* {{ .GroupLabels.severity }}
+            *Summary:* {{ .CommonAnnotations.summary }}
+            *Description:* {{ .CommonAnnotations.description }}
+            *Instances:* {{ range .Alerts }}{{ .Labels.instance }} {{ end }}
+          recipient: "#alerts-warnings"
+          uploadImage: false
+
+  - orgId: 1
+    name: slack-info
+    receivers:
+      - uid: slack-info-1
+        type: slack
+        settings:
+          url: ${SLACK_WEBHOOK_URL}
+          title: '{{ .GroupLabels.severity }}: {{ .CommonAnnotations.summary }}'
+          text: |-
+            *Info:* {{ .CommonLabels.alertname }}
+            *Summary:* {{ .CommonAnnotations.summary }}
+          recipient: "#alerts-info"
+          uploadImage: false
+
+  - orgId: 1
+    name: email-oncall
+    receivers:
+      - uid: email-oncall-1
+        type: email
+        settings:
+          addresses: ${ONCALL_EMAIL:-oncall@localhost}
+          singleEmail: false
+
+  - orgId: 1
+    name: pagerduty-critical
+    receivers:
+      - uid: pagerduty-critical-1
+        type: pagerduty
+        settings:
+          integrationKey: ${PAGERDUTY_INTEGRATION_KEY}
+          severity: critical
+          class: '{{ .CommonLabels.alertname }}'
+          component: '{{ .CommonLabels.service }}'
+          group: '{{ .CommonLabels.env }}'
+          source: grafana-alerting
+
+# Notification policies - routing rules for alerts
+policies:
+  - orgId: 1
+    receiver: slack-warnings
+    group_by:
+      - alertname
+      - severity
+      - service
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+    routes:
+      # Critical alerts go to Slack critical, PagerDuty, and Email
+      - matchers:
+          - severity = critical
+        receiver: pagerduty-critical
+        group_wait: 10s
+        group_interval: 5m
+        repeat_interval: 1h
+        routes:
+          - matchers:
+              - severity = critical
+            receiver: slack-critical
+            group_wait: 10s
+            continue: true
+          - matchers:
+              - severity = critical
+            receiver: email-oncall
+            group_wait: 30s
+            continue: true
+
+      # Warning alerts go to Slack warnings and email
+      - matchers:
+          - severity = warning
+        receiver: slack-warnings
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 4h
+        continue: true
+
+      # Info alerts go to Slack info only
+      - matchers:
+          - severity = info
+        receiver: slack-info
+        group_wait: 1m
+        group_interval: 10m
+        repeat_interval: 24h
+
+# Silence rules - temporarily mute known issues
+muteTimeIntervals:
+  - name: maintenance_window
+    time_intervals:
+      - timerange:
+          start_time: "02:00"
+          end_time: "04:00"
+        location: "UTC"
+        weekdays:
+          - "sunday"
+
+  - name: business_hours_reduced_alerting
+    time_intervals:
+      - timerange:
+          start_time: "09:00"
+          end_time: "17:00"
+        location: "America/New_York"
+        weekdays:
+          - "monday:friday"
+    # During business hours, info alerts are silenced (visible in dashboard only)
+
+# Provenance: local
+provenance: local

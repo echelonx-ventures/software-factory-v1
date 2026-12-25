@@ -1,0 +1,118 @@
+# Alertmanager configuration
+# Receives alerts from Prometheus, groups them, and sends to configured receivers
+
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: '${SMTP_HOST:-localhost:587}'
+  smtp_from: '${SMTP_FROM:-alerts@localhost}'
+  smtp_auth_username: '${SMTP_USERNAME:-}'
+  smtp_auth_password: '${SMTP_PASSWORD:-}'
+
+# Route tree - determines how alerts are routed to receivers
+route:
+  receiver: 'default'
+  group_by:
+    - alertname
+    - severity
+    - service
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical alerts: page immediately, repeat hourly
+    - match:
+        severity: critical
+      receiver: 'critical'
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 1h
+
+    # Warning alerts: batch and notify via slack/email
+    - match:
+        severity: warning
+      receiver: 'warnings'
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+
+    # Info alerts: daily digest
+    - match:
+        severity: info
+      receiver: 'info'
+      group_wait: 1m
+      group_interval: 10m
+      repeat_interval: 24h
+
+# Receivers - where alerts are sent
+receivers:
+  - name: 'default'
+    slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: '#alerts'
+        title: '{{ .GroupLabels.severity }}: {{ .CommonAnnotations.summary }}'
+        text: |-
+          {{ range .Alerts }}
+          *Alert:* {{ .Labels.alertname }}
+          *Severity:* {{ .Labels.severity }}
+          *Service:* {{ .Labels.service }}
+          {{ .Annotations.description }}
+          {{ end }}
+
+  - name: 'critical'
+    slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: '#alerts-critical'
+        title: '[CRITICAL] {{ .GroupLabels.alertname }}'
+        text: |-
+          {{ range .Alerts }}
+          *Alert:* {{ .Labels.alertname }}
+          *Instance:* {{ .Labels.instance }}
+          *Summary:* {{ .Annotations.summary }}
+          *Description:* {{ .Annotations.description }}
+          {{ end }}
+        send_resolved: true
+    pagerduty_configs:
+      - service_key: '${PAGERDUTY_INTEGRATION_KEY}'
+        severity: critical
+        description: '{{ .CommonAnnotations.summary }}'
+
+  - name: 'warnings'
+    slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: '#alerts-warnings'
+        title: '[WARNING] {{ .GroupLabels.alertname }}'
+        text: |-
+          {{ range .Alerts }}
+          *Alert:* {{ .Labels.alertname }}
+          *Instance:* {{ .Labels.instance }}
+          *Summary:* {{ .Annotations.summary }}
+          {{ end }}
+        send_resolved: true
+
+  - name: 'info'
+    slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: '#alerts-info'
+        title: '[INFO] {{ .GroupLabels.alertname }}'
+        text: |-
+          {{ range .Alerts }}
+          *Info:* {{ .Annotations.summary }}
+          {{ end }}
+        send_resolved: false
+
+# Inhibition rules - suppress warning alerts when critical alerts are firing
+inhibit_rules:
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal:
+      - alertname
+      - service
+  - source_matchers:
+      - severity = warning
+    target_matchers:
+      - severity = info
+    equal:
+      - alertname
+      - service

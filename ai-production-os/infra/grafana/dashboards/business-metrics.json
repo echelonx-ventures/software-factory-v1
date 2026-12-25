@@ -1,0 +1,224 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Revenue",
+      "type": "row"
+    },
+    {
+      "id": 1,
+      "title": "MRR / ARR",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 1 },
+      "datasource": { "type": "postgres", "uid": "postgres" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres" },
+          "rawSql": "SELECT SUM(monthly_recurring) as mrr FROM billing.mrr_by_plan",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD" }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Monthly Revenue Trend",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "datasource": { "type": "postgres", "uid": "postgres" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres" },
+          "rawSql": "SELECT date_trunc('month', created_at) as time, SUM(amount) as revenue FROM billing.subscriptions GROUP BY 1 ORDER BY 1",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "yAxes": [{ "label": "Revenue (USD)", "format": "currencyUSD", "min": 0 }],
+      "yaxis": { "align": true, "format": "currencyUSD", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "id": 101,
+      "title": "Organization Growth",
+      "type": "row"
+    },
+    {
+      "id": 3,
+      "title": "New Orgs Per Day",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "increase(ai_os_build_jobs_total{status=\"create_org\"}[1d])",
+          "legendFormat": "New orgs",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Orgs per day", "format": "short", "min": 0 }],
+      "yaxis": { "align": true, "format": "short", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 4,
+      "title": "Active Orgs (DAU / MAU)",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "count(count by (org_id) (rate(ai_os_http_requests_total[1d])) > 0)",
+          "legendFormat": "DAU (active orgs today)",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "count(count by (org_id) (rate(ai_os_http_requests_total[30d])) > 0)",
+          "legendFormat": "MAU (active orgs this month)",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Active orgs", "format": "short", "min": 0 }],
+      "yaxis": { "align": true, "format": "short", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 18 },
+      "id": 102,
+      "title": "Usage & Costs",
+      "type": "row"
+    },
+    {
+      "id": 5,
+      "title": "Builds Per Org",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 19 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(ai_os_build_jobs_total[1h])) by (org_id) * 3600",
+          "legendFormat": "{{ org_id }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Builds/hour", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 6,
+      "title": "Token Cost Per Customer",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 19 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(ai_os_model_token_usage_total[24h]) * on() vector(0.00001)) by (org_id, model)",
+          "legendFormat": "{{ org_id }} / {{ model }}",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "transform": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 27 },
+      "id": 103,
+      "title": "Retention & Value",
+      "type": "row"
+    },
+    {
+      "id": 7,
+      "title": "Churn Rate",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 28 },
+      "datasource": { "type": "postgres", "uid": "postgres" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres" },
+          "rawSql": "SELECT (count(CASE WHEN cancelled_at IS NOT NULL THEN 1 END)::float / nullif(count(*), 0)) * 100 as churn_pct FROM billing.subscriptions WHERE created_at > now() - interval '90 days'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percent" }
+      }
+    },
+    {
+      "id": 8,
+      "title": "LTV by Tier",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 28 },
+      "datasource": { "type": "postgres", "uid": "postgres" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres" },
+          "rawSql": "SELECT plan, avg(monthly_amount) as avg_mrr, avg(monthly_amount) * 24 as ltv_24m FROM billing.subscriptions GROUP BY 1 ORDER BY 2 DESC",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "transform": "table"
+    },
+    {
+      "id": 9,
+      "title": "Revenue by Region",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 28 },
+      "datasource": { "type": "postgres", "uid": "postgres" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "postgres" },
+          "rawSql": "SELECT region, count(*) as orgs, sum(monthly_amount) as mrr FROM billing.subscriptions WHERE status = 'active' GROUP BY 1 ORDER BY 3 DESC",
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "transform": "table"
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": ["ai-production-os", "business", "kpi"],
+  "time": { "from": "now-30d", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["1m", "5m", "15m", "30m", "1h"],
+    "time_options": ["7d", "14d", "30d", "90d"]
+  },
+  "timezone": "browser",
+  "title": "Business Metrics",
+  "uid": "business-metrics",
+  "version": 1
+}

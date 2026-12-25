@@ -1,0 +1,8 @@
+bash scripts/daily_revenue_plan.sh
+
+Then today:
+1. Pick one niche
+2. Send 10 DMs
+3. Sell $199 offer
+4. Deliver using your system
+5. Repeat

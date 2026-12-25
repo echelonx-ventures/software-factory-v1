@@ -1,0 +1,372 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Service Health Overview",
+      "type": "row"
+    },
+    {
+      "id": 1,
+      "title": "Service Up/Down Status",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "up{job=~\"ai-production-os-.*\"}",
+          "legendFormat": "{{ job }} ({{ instance }})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "mappings": [
+            { "options": { "0": { "text": "DOWN" } }, "type": "value" },
+            { "options": { "1": { "text": "UP" } }, "type": "value" }
+          ],
+          "noValue": "No data"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "CPU Usage by Service",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_project=~\"ai.*\"}[5m]) * 100",
+          "legendFormat": "{{ container_label_com_docker_compose_service }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [
+        { "label": "CPU %", "format": "percent", "min": 0 }
+      ],
+      "yaxis": { "align": true, "format": "percent", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "pointradius": 2,
+      "points": false,
+      "bars": false,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 3,
+      "title": "Memory Usage by Service",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "container_memory_usage_bytes{container_label_com_docker_compose_project=~\"ai.*\"}",
+          "legendFormat": "{{ container_label_com_docker_compose_service }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [
+        { "label": "Memory", "format": "bytes", "min": 0 }
+      ],
+      "yaxis": { "align": true, "format": "bytes", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "pointradius": 2,
+      "points": false,
+      "bars": false,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 4,
+      "title": "Request Rate (rps) by Endpoint",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 17 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_requests_total[5m])",
+          "legendFormat": "{{ method }} {{ endpoint }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Requests/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 5,
+      "title": "Error Rate (5xx / 4xx)",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 17 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(ai_os_http_requests_total{status_code=~\"5..\"}[5m])) by (endpoint)",
+          "legendFormat": "5xx - {{ endpoint }}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(rate(ai_os_http_requests_total{status_code=~\"4..\"}[5m])) by (endpoint)",
+          "legendFormat": "4xx - {{ endpoint }}",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Errors/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 6,
+      "title": "Response Time p50/p90/p99",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.50, rate(ai_os_http_request_duration_seconds_bucket[5m]))",
+          "legendFormat": "p50",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.90, rate(ai_os_http_request_duration_seconds_bucket[5m]))",
+          "legendFormat": "p90",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.99, rate(ai_os_http_request_duration_seconds_bucket[5m]))",
+          "legendFormat": "p99",
+          "refId": "C"
+        }
+      ],
+      "yAxes": [{ "label": "Duration (s)", "format": "s", "min": 0 }],
+      "yaxis": { "align": true, "format": "s", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "lines": true,
+      "legend": { "show": true },
+      "alertList": []
+    },
+    {
+      "id": 7,
+      "title": "Active Database Connections",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "pg_stat_activity_count",
+          "legendFormat": "Active connections",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "pg_settings_max_connections",
+          "legendFormat": "Max connections",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Connections", "format": "short", "min": 0 }],
+      "yaxis": { "align": true, "format": "short", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 8,
+      "title": "Active Redis Connections",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "redis_connected_clients",
+          "legendFormat": "Connected clients",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "redis_config_maxclients",
+          "legendFormat": "Max clients",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Connections", "format": "short", "min": 0 }],
+      "yaxis": { "align": true, "format": "short", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "linewidth": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 9,
+      "title": "Uptime Per Service",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 33 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "uptime{service=~\".+\"} / 3600",
+          "legendFormat": "{{ service }}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 24 },
+              { "color": "green", "value": 168 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "Queue Depth",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 33 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "ai_os_queue_depth",
+          "legendFormat": "Queue depth",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 200,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 50 },
+              { "color": "orange", "value": 75 },
+              { "color": "red", "value": 100 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Active Builds",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 33 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "ai_os_active_builds",
+          "legendFormat": "Active builds",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 10 },
+              { "color": "red", "value": 20 }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": ["ai-production-os", "system", "overview"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".+",
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "includeAll": true,
+        "label": "Service",
+        "multi": true,
+        "name": "service",
+        "query": {
+          "query": "label_values(up{job=~\"ai-production-os-.*\"}, job)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["5s", "10s", "15s", "30s", "1m", "5m", "15m"],
+    "time_options": ["5m", "15m", "1h", "6h", "12h", "24h", "2d", "7d", "30d"]
+  },
+  "timezone": "browser",
+  "title": "System Overview",
+  "uid": "system-overview",
+  "version": 1
+}

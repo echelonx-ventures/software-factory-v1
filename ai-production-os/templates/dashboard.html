@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CEO Dashboard - Software Factory</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f7fa; color: #1a1a2e; }
+        .header { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); color: white; padding: 20px 30px; display: flex; justify-content: space-between; align-items: center; }
+        .header h1 { font-size: 24px; font-weight: 600; }
+        .header .refresh { background: #0f3460; border: none; color: white; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+        .header .refresh:hover { background: #1a4a7a; }
+        .container { max-width: 1400px; margin: 0 auto; padding: 24px; }
+        .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .metric-card { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+        .metric-card .label { font-size: 13px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5px; }
+        .metric-card .value { font-size: 32px; font-weight: 700; margin: 8px 0 4px; }
+        .metric-card .sub { font-size: 13px; color: #9ca3af; }
+        .metric-card .value.green { color: #10b981; }
+        .metric-card .value.blue { color: #3b82f6; }
+        .metric-card .value.red { color: #ef4444; }
+        .metric-card .value.purple { color: #8b5cf6; }
+        .section { background: white; border-radius: 12px; padding: 24px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+        .section h2 { font-size: 18px; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+        .section h2 .badge { font-size: 11px; background: #e0e7ff; color: #4338ca; padding: 2px 8px; border-radius: 10px; }
+        table { width: 100%; border-collapse: collapse; }
+        th { text-align: left; padding: 10px 12px; border-bottom: 2px solid #f3f4f6; font-size: 12px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5px; }
+        td { padding: 10px 12px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+        tr:hover { background: #f9fafb; }
+        .status-pass { color: #10b981; font-weight: 600; }
+        .status-fail { color: #ef4444; font-weight: 600; }
+        .status-warn { color: #f59e0b; font-weight: 600; }
+        .chart-bar { display: inline-block; height: 24px; background: #3b82f6; border-radius: 4px; margin: 2px; transition: width 0.3s; }
+        .chart-bar.red { background: #ef4444; }
+        .chart-bar.green { background: #10b981; }
+        .chart-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+        .chart-row .bar-label { width: 140px; font-size: 13px; color: #4b5563; }
+        .chart-row .bar-value { width: 80px; font-size: 13px; text-align: right; }
+        .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+        @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+        .loader { text-align: center; padding: 40px; color: #9ca3af; }
+        .error-banner { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; }
+        .updated { font-size: 12px; color: #9ca3af; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Software Factory - CEO Dashboard</h1>
+        <div>
+            <span class="updated" id="last-updated">Last updated: --</span>
+            <button class="refresh" onclick="loadAll()">Refresh</button>
+        </div>
+    </div>
+
+    <div class="container">
+        <div id="error-container"></div>
+
+        <!-- Key Metrics -->
+        <div class="metrics-grid" id="metrics-grid">
+            <div class="metric-card">
+                <div class="label">Builds Today</div>
+                <div class="value blue" id="builds-today">--</div>
+                <div class="sub" id="builds-week">This week: --</div>
+            </div>
+            <div class="metric-card">
+                <div class="label">Success Rate</div>
+                <div class="value green" id="success-rate">--%</div>
+                <div class="sub">Last 30 days</div>
+            </div>
+            <div class="metric-card">
+                <div class="label">Avg Build Time</div>
+                <div class="value purple" id="avg-build-time">--</div>
+                <div class="sub">Last 30 days</div>
+            </div>
+            <div class="metric-card">
+                <div class="label">Cost Today</div>
+                <div class="value" id="cost-today">$--</div>
+                <div class="sub" id="cost-month">This month: $--</div>
+            </div>
+            <div class="metric-card">
+                <div class="label">Queue Depth</div>
+                <div class="value" id="queue-depth">--</div>
+                <div class="sub">Pending tasks</div>
+            </div>
+            <div class="metric-card">
+                <div class="label">Active Projects</div>
+                <div class="value blue" id="active-projects">--</div>
+                <div class="sub">In progress</div>
+            </div>
+        </div>
+
+        <!-- Two column: Revenue + Build Trends -->
+        <div class="two-col">
+            <!-- Revenue Metrics -->
+            <div class="section">
+                <h2>Revenue <span class="badge">billing</span></h2>
+                <table>
+                    <tr><td>MRR</td><td><strong id="revenue-mrr">$0</strong></td></tr>
+                    <tr><td>ARR</td><td><strong id="revenue-arr">$0</strong></td></tr>
+                    <tr><td>New Customers (this month)</td><td id="revenue-new">0</td></tr>
+                    <tr><td>Churn Rate</td><td id="revenue-churn">0%</td></tr>
+                    <tr><td>LTV:CAC Ratio</td><td id="revenue-ltv">--</td></tr>
+                </table>
+            </div>
+
+            <!-- Build Trends -->
+            <div class="section">
+                <h2>Build Trends <span class="badge">30 days</span></h2>
+                <div id="build-trends-chart"></div>
+            </div>
+        </div>
+
+        <!-- Cost Chart -->
+        <div class="section">
+            <h2>Cost by Model <span class="badge">analytics</span></h2>
+            <div id="cost-by-model-chart"></div>
+        </div>
+
+        <!-- Recent Builds -->
+        <div class="section">
+            <h2>Recent Builds <span class="badge">agent_runs</span></h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Model</th>
+                        <th>Module</th>
+                        <th>Status</th>
+                        <th>Runtime</th>
+                        <th>Cost</th>
+                        <th>Time</th>
+                    </tr>
+                </thead>
+                <tbody id="builds-table">
+                    <tr><td colspan="6" style="text-align:center;color:#9ca3af;">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Error Log -->
+        <div class="two-col">
+            <div class="section">
+                <h2>Top Errors <span class="badge">monitoring</span></h2>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Type</th>
+                            <th>Occurrences</th>
+                            <th>Last Seen</th>
+                        </tr>
+                    </thead>
+                    <tbody id="errors-table">
+                        <tr><td colspan="3" style="text-align:center;color:#9ca3af;">Loading...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Queue Status -->
+            <div class="section">
+                <h2>Queue Status <span class="badge">pipeline</span></h2>
+                <div id="queue-status">
+                    <p style="color: #9ca3af; text-align: center; padding: 20px;">
+                        Queue depth: <strong id="queue-depth-detail">--</strong> tasks
+                    </p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = window.location.origin;
+
+        async function fetchJSON(path) {
+            const resp = await fetch(API_BASE + path);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${path}`);
+            return resp.json();
+        }
+
+        function showError(msg) {
+            document.getElementById('error-container').innerHTML =
+                `<div class="error-banner">${msg}</div>`;
+        }
+
+        function formatDuration(ms) {
+            if (ms >= 60000) return (ms / 60000).toFixed(1) + 'm';
+            if (ms >= 1000) return (ms / 1000).toFixed(1) + 's';
+            return ms + 'ms';
+        }
+
+        function formatCost(usd) {
+            return '$' + parseFloat(usd).toFixed(4);
+        }
+
+        async function loadOverview() {
+            try {
+                const data = await fetchJSON('/dashboard/overview');
+                document.getElementById('builds-today').textContent = data.builds.today;
+                document.getElementById('builds-week').textContent = 'This week: ' + data.builds.this_week;
+                document.getElementById('success-rate').textContent = data.success_rate_pct + '%';
+                document.getElementById('avg-build-time').textContent = formatDuration(data.avg_build_time_ms);
+                document.getElementById('cost-today').textContent = '$' + data.costs.today_usd;
+                document.getElementById('cost-month').textContent = 'This month: $' + data.costs.month_usd;
+                document.getElementById('queue-depth').textContent = data.queue_depth;
+                document.getElementById('active-projects').textContent = data.active_projects;
+            } catch (e) {
+                document.getElementById('builds-today').textContent = 'Error';
+                console.error('Overview load failed:', e);
+            }
+        }
+
+        async function loadRevenue() {
+            try {
+                const data = await fetchJSON('/dashboard/revenue');
+                document.getElementById('revenue-mrr').textContent = '$' + data.mrr_usd.toLocaleString();
+                document.getElementById('revenue-arr').textContent = '$' + data.arr_usd.toLocaleString();
+                document.getElementById('revenue-new').textContent = data.new_customers_this_month;
+                document.getElementById('revenue-churn').textContent = data.churn_rate_pct + '%';
+                document.getElementById('revenue-ltv').textContent = data.ltv_cac_ratio.toFixed(2) + 'x';
+            } catch (e) {
+                console.error('Revenue load failed:', e);
+            }
+        }
+
+        async function loadBuildTrends() {
+            try {
+                const data = await fetchJSON('/dashboard/builds');
+                const container = document.getElementById('build-trends-chart');
+                if (!data.daily || data.daily.length === 0) {
+                    container.innerHTML = '<p style="color:#9ca3af;text-align:center;">No build data</p>';
+                    return;
+                }
+                const maxBuilds = Math.max(...data.daily.map(d => d.builds), 1);
+                let html = '';
+                // Show last 14 days
+                const last14 = data.daily.slice(-14).reverse();
+                for (const day of last14) {
+                    const pct = (day.builds / maxBuilds) * 100;
+                    const color = day.failed > 0 ? 'red' : 'green';
+                    html += `<div class="chart-row">
+                        <span class="bar-label">${day.date}</span>
+                        <div style="flex:1;background:#f3f4f6;border-radius:4px;height:24px;">
+                            <div class="chart-bar ${color}" style="width:${pct}%;height:100%;border-radius:4px;"></div>
+                        </div>
+                        <span class="bar-value">${day.builds} (${day.successful}/${day.failed})</span>
+                    </div>`;
+                }
+                container.innerHTML = html;
+            } catch (e) {
+                console.error('Build trends load failed:', e);
+            }
+        }
+
+        async function loadModels() {
+            try {
+                const data = await fetchJSON('/dashboard/models');
+                const container = document.getElementById('cost-by-model-chart');
+                if (!data.models || data.models.length === 0) {
+                    container.innerHTML = '<p style="color:#9ca3af;text-align:center;">No model data</p>';
+                    return;
+                }
+                const maxCost = Math.max(...data.models.map(m => m.total_cost_usd), 0.0001);
+                let html = '';
+                for (const m of data.models) {
+                    const pct = (m.total_cost_usd / maxCost) * 100;
+                    html += `<div class="chart-row">
+                        <span class="bar-label">${m.model}</span>
+                        <div style="flex:1;background:#f3f4f6;border-radius:4px;height:24px;">
+                            <div class="chart-bar" style="width:${pct}%;height:100%;border-radius:4px;"></div>
+                        </div>
+                        <span class="bar-value">${formatCost(m.total_cost_usd)} (${m.runs} runs)</span>
+                    </div>`;
+                }
+                container.innerHTML = html;
+            } catch (e) {
+                console.error('Models load failed:', e);
+            }
+        }
+
+        async function loadErrors() {
+            try {
+                const data = await fetchJSON('/dashboard/errors');
+                const tbody = document.getElementById('errors-table');
+                if (!data.top_errors || data.top_errors.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:#10b981;">No errors recorded</td></tr>';
+                    return;
+                }
+                let html = '';
+                for (const err of data.top_errors) {
+                    html += `<tr>
+                        <td><span class="status-fail">${err.type}</span></td>
+                        <td>${err.occurrences}</td>
+                        <td>${new Date(err.last_seen).toLocaleString()}</td>
+                    </tr>`;
+                }
+                tbody.innerHTML = html;
+            } catch (e) {
+                console.error('Errors load failed:', e);
+            }
+        }
+
+        async function loadRecentBuilds() {
+            try {
+                const data = await fetchJSON('/dashboard/builds');
+                // Use daily data as proxy for recent builds since we don't have a direct endpoint
+                // For a full implementation, add a GET /builds/recent endpoint
+            } catch (e) {
+                console.error('Recent builds load failed:', e);
+            }
+        }
+
+        async function loadAll() {
+            const now = new Date();
+            document.getElementById('last-updated').textContent = 'Last updated: ' + now.toLocaleTimeString();
+            await Promise.allSettled([
+                loadOverview(),
+                loadRevenue(),
+                loadBuildTrends(),
+                loadModels(),
+                loadErrors(),
+                loadRecentBuilds(),
+            ]);
+        }
+
+        // Initial load
+        loadAll();
+
+        // Auto-refresh every 30 seconds
+        setInterval(loadAll, 30000);
+    </script>
+</body>
+</html>

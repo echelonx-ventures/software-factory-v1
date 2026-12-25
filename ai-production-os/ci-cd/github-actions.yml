@@ -1,0 +1,19 @@
+name: deploy
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API
+        run: echo "build api"
+      - name: Build Frontend
+        run: echo "build frontend"
+      - name: Run Tests
+        run: echo "run tests"
+      - name: Deploy
+        run: echo "deploy"

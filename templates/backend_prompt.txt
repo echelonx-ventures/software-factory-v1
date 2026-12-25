@@ -1,0 +1,4 @@
+Return production-grade FastAPI code only.
+Use PostgreSQL-ready patterns.
+No toy in-memory arrays.
+No explanation unless requested.

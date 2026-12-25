@@ -1,0 +1,8 @@
+{
+  "consultos_launch": [
+    {"role":"planning","task":"Create 90-day roadmap for ConsultOS India"},
+    {"role":"copy","task":"Write premium homepage copy for ConsultOS"},
+    {"role":"frontend","task":"Build landing page UI"},
+    {"role":"backend","task":"Build lead capture API"}
+  ]
+}

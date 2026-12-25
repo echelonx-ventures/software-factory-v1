@@ -1,0 +1,29 @@
+{
+  "services": [
+    {
+      "name": "Landing Page in 24 Hours",
+      "price_usd": 199,
+      "delivery": "24h"
+    },
+    {
+      "name": "MVP SaaS Build",
+      "price_usd": 999,
+      "delivery": "7 days"
+    },
+    {
+      "name": "Marketplace Platform",
+      "price_usd": 2999,
+      "delivery": "14 days"
+    },
+    {
+      "name": "AI Automation Setup",
+      "price_usd": 1499,
+      "delivery": "5 days"
+    },
+    {
+      "name": "Monthly CTO-as-a-Service",
+      "price_usd": 2499,
+      "delivery": "monthly"
+    }
+  ]
+}

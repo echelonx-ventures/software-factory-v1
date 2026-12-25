@@ -1,0 +1,13 @@
+{
+  "generated_at": "2026-04-28T00:00:00+00:00",
+  "status": "no_data",
+  "message": "No project outputs available for E2E testing. Run 'POST /projects/{id}/qa' to generate a QA report.",
+  "checks": {
+    "hardcoded_secrets": [],
+    "sql_injection": [],
+    "xss": [],
+    "cors": [],
+    "authentication": []
+  },
+  "issues": []
+}

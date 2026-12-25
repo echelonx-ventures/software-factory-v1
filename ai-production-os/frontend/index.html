@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<title>AI Production OS</title>
+<style>
+body{font-family:Arial;padding:40px;max-width:900px;margin:auto}
+input,textarea{width:100%;padding:10px;margin:8px 0}
+button{padding:12px 20px}
+.card{border:1px solid #ddd;padding:15px;margin:10px 0}
+</style>
+</head>
+<body>
+<h1>AI Production Core V1</h1>
+
+<input id="name" placeholder="Project Name">
+<textarea id="prompt" rows="8" placeholder="Describe what to build"></textarea>
+<button onclick="create()">Create Project</button>
+
+<h2>Projects</h2>
+<div id="list"></div>
+
+<script>
+async function create(){
+ const r=await fetch('http://127.0.0.1:8000/projects',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({
+     name:document.getElementById('name').value,
+     prompt:document.getElementById('prompt').value
+   })
+ });
+ load();
+}
+
+async function load(){
+ const r=await fetch('http://127.0.0.1:8000/projects');
+ const data=await r.json();
+ let html='';
+ data.forEach(x=>{
+   html+=`<div class="card">
+   <b>${x.name}</b><br>
+   ID: ${x.id}<br>
+   Status: ${x.status}
+   </div>`;
+ });
+ document.getElementById('list').innerHTML=html;
+}
+load();
+setInterval(load,3000);
+</script>
+</body>
+</html>

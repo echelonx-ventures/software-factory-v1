@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Production OS - API Documentation</title>
+    <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css" />
+    <style>
+        :root {
+            --bg-primary: #0d1117;
+            --bg-secondary: #161b22;
+            --bg-tertiary: #21262d;
+            --text-primary: #c9d1d9;
+            --text-secondary: #8b949e;
+            --accent-primary: #58a6ff;
+            --accent-secondary: #1f6feb;
+            --border-color: #30363d;
+            --success: #3fb950;
+            --warning: #d29922;
+            --danger: #f85149;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+        }
+
+        .swagger-ui .topbar {
+            display: none;
+        }
+
+        .swagger-ui {
+            background-color: var(--bg-primary);
+        }
+
+        .swagger-ui .info {
+            margin-bottom: 0;
+        }
+
+        .swagger-ui .info .title {
+            color: var(--text-primary);
+            font-size: 28px;
+        }
+
+        .swagger-ui .info .title small {
+            display: none;
+        }
+
+        .swagger-ui .info .link {
+            color: var(--accent-primary);
+        }
+
+        .swagger-ui .info .description {
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        .swagger-ui .scheme-container {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+            box-shadow: none;
+            padding: 20px;
+            margin: 20px 0;
+        }
+
+        .swagger-ui . schemes .scheme-title {
+            color: var(--text-secondary);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .swagger-ui .auth-wrapper {
+            background-color: var(--bg-primary);
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .swagger-ui .btn.authorize {
+            background-color: transparent;
+            border-color: var(--accent-primary);
+            color: var(--accent-primary);
+        }
+
+        .swagger-ui .btn.authorize svg {
+            fill: var(--accent-primary);
+        }
+
+        .swagger-ui .btn.authorize.authorized {
+            background-color: var(--success);
+            border-color: var(--success);
+            color: white;
+        }
+
+        .swagger-ui .opblock-tag {
+            color: var(--text-primary);
+            border-bottom: 1px solid var(--border-color);
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        .swagger-ui .opblock-tag:hover {
+            background-color: var(--bg-secondary);
+        }
+
+        .swagger-ui .opblock .opblock-summary {
+            border-color: var(--border-color);
+        }
+
+        .swagger-ui .opblock .opblock-summary-method {
+            color: white;
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .swagger-ui .opblock.opblock-get .opblock-summary {
+            background-color: rgba(96, 165, 250, 0.1);
+            border-color: rgba(96, 165, 250, 0.4);
+        }
+
+        .swagger-ui .opblock.opblock-get .opblock-summary-method {
+            background-color: #60a5fa;
+        }
+
+        .swagger-ui .opblock.opblock-post .opblock-summary {
+            background-color: rgba(63, 185, 80, 0.1);
+            border-color: rgba(63, 185, 80, 0.4);
+        }
+
+        .swagger-ui .opblock.opblock-post .opblock-summary-method {
+            background-color: #3fb950;
+        }
+
+        .swagger-ui .opblock.opblock-put .opblock-summary {
+            background-color: rgba(210, 153, 34, 0.1);
+            border-color: rgba(210, 153, 34, 0.4);
+        }
+
+        .swagger-ui .opblock.opblock-put .opblock-summary-method {
+            background-color: #d29922;
+        }
+
+        .swagger-ui .opblock.opblock-delete .opblock-summary {
+            background-color: rgba(248, 81, 73, 0.1);
+            border-color: rgba(248, 81, 73, 0.4);
+        }
+
+        .swagger-ui .opblock.opblock-delete .opblock-summary-method {
+            background-color: #f85149;
+        }
+
+        .swagger-ui .opblock.opblock-patch .opblock-summary {
+            background-color: rgba(139, 148, 158, 0.1);
+            border-color: rgba(139, 148, 158, 0.4);
+        }
+
+        .swagger-ui .opblock.opblock-patch .opblock-summary-method {
+            background-color: #8b949e;
+        }
+
+        .swagger-ui .opblock-description,
+        .swagger-ui .opblock-title {
+            color: var(--text-primary);
+        }
+
+        .swagger-ui .model-box {
+            background-color: var(--bg-secondary);
+        }
+
+        .swagger-ui .model {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .prop-type {
+            color: var(--accent-primary);
+        }
+
+        .swagger-ui .prop-format {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui table {
+            border-color: var(--border-color);
+        }
+
+        .swagger-ui table thead tr td,
+        .swagger-ui table thead tr th {
+            border-bottom-color: var(--border-color);
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .response-col_status {
+            color: var(--text-primary);
+        }
+
+        .swagger-ui .response-col_links {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .microlin {
+            color: var(--accent-primary);
+        }
+
+        .swagger-ui .parameter__name {
+            color: var(--text-primary);
+            font-weight: 600;
+        }
+
+        .swagger-ui .parameter__type {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .dialog-ux {
+            background-color: var(--bg-primary);
+        }
+
+        .swagger-ui .modal-ux {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+        }
+
+        .swagger-ui .modal-ux-header {
+            border-bottom-color: var(--border-color);
+            color: var(--text-primary);
+        }
+
+        .swagger-ui .modal-ux-content {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui section.models {
+            border-color: var(--border-color);
+            background-color: var(--bg-secondary);
+        }
+
+        .swagger-ui section.models h4 {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .execute {
+            background-color: var(--accent-secondary);
+            border-color: var(--accent-secondary);
+            color: white;
+        }
+
+        .swagger-ui .execute:hover {
+            background-color: var(--accent-primary);
+        }
+
+        .swagger-ui .try-out__btn {
+            color: var(--accent-primary);
+            border-color: var(--accent-primary);
+        }
+
+        .swagger-ui .try-out__btn:hover {
+            background-color: var(--accent-primary);
+            color: white;
+        }
+
+        .swagger-ui input[type="text"],
+        .swagger-ui select,
+        .swagger-ui textarea {
+            background-color: var(--bg-tertiary);
+            border-color: var(--border-color);
+            color: var(--text-primary);
+        }
+
+        .swagger-ui input[type="text"]:focus,
+        .swagger-ui select:focus,
+        .swagger-ui textarea:focus {
+            border-color: var(--accent-primary);
+            outline: none;
+        }
+
+        .swagger-ui .server-container {
+            background-color: var(--bg-secondary);
+            border: 1px solid var(--border-color);
+        }
+
+        .swagger-ui .servers-title {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .servers select {
+            background-color: var(--bg-tertiary);
+            color: var(--text-primary);
+            border-color: var(--border-color);
+        }
+
+        .swagger-ui .btn.cancel {
+            background-color: transparent;
+            border-color: var(--border-color);
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .btn {
+            border-color: var(--border-color);
+        }
+
+        .swagger-ui .model-toggle::after {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .model-jump-to-path {
+            color: var(--accent-primary);
+            cursor: pointer;
+        }
+
+        .swagger-ui .highlight-code {
+            background-color: var(--bg-tertiary);
+            color: var(--text-primary);
+            border-color: var(--border-color);
+        }
+
+        .swagger-ui .highlight-code .microlined {
+            color: var(--text-secondary);
+        }
+
+        .swagger-ui .examples-select option {
+            color: var(--text-primary);
+            background-color: var(--bg-secondary);
+        }
+
+        .swagger-ui .copy-to-clipboard {
+            background-color: var(--bg-tertiary);
+            border: 1px solid var(--border-color);
+        }
+
+        .swagger-ui .copy-to-clipboard button {
+            fill: var(--accent-primary);
+        }
+
+        .swagger-ui .authorization__btn {
+            fill: var(--accent-primary);
+        }
+
+        .swagger-ui .authorization__btn.unauthorized {
+            opacity: 0.3;
+        }
+
+        #swagger-ui {
+            padding: 0;
+        }
+
+        .header-banner {
+            background: linear-gradient(135deg, #1a1e2e 0%, #0d1117 100%);
+            border-bottom: 1px solid var(--border-color);
+            padding: 24px 32px;
+        }
+
+        .header-banner h1 {
+            color: var(--text-primary);
+            font-size: 28px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+
+        .header-banner p {
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        .header-banner .version-badge {
+            display: inline-block;
+            background-color: var(--accent-secondary);
+            color: white;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 12px;
+        }
+
+        .header-banner .nav-links {
+            margin-top: 16px;
+        }
+
+        .header-banner .nav-links a {
+            color: var(--accent-primary);
+            text-decoration: none;
+            margin-right: 20px;
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .header-banner .nav-links a:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="header-banner">
+        <div class="version-badge">v1</div>
+        <h1>AI Production OS API</h1>
+        <p>
+            Enterprise-grade API for AI-powered software development.
+            Manage projects, orchestrate builds, track costs, and monitor quality.
+        </p>
+        <div class="nav-links">
+            <a href="/developers">Developer Portal</a>
+            <a href="/redoc">ReDoc</a>
+            <a href="/openapi.json">OpenAPI Spec (JSON)</a>
+            <a href="https://github.com/example/ai-production-os" target="_blank">GitHub</a>
+        </div>
+    </div>
+
+    <div id="swagger-ui"></div>
+
+    <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-standalone-preset.js" crossorigin="anonymous"></script>
+    <script>
+        window.onload = function() {
+            const ui = SwaggerUIBundle({
+                url: "/openapi.json",
+                dom_id: '#swagger-ui',
+                deepLinking: true,
+                presets: [
+                    SwaggerUIBundle.presets.apis,
+                    SwaggerUIStandalonePreset
+                ],
+                layout: "StandaloneLayout",
+                displayRequestDuration: true,
+                defaultModelsExpandDepth: 2,
+                defaultModelExpandDepth: 2,
+                displayOperationId: false,
+                filter: true,
+                tryItOutEnabled: true,
+                requestSnippetsEnabled: true,
+                showExtensions: true,
+                showCommonExtensions: true,
+                syntaxHighlight: {
+                    activate: true,
+                    theme: "monokai"
+                },
+                oauth2RedirectUrl: window.location.protocol + "//" + window.location.host + "/oauth2-redirect.html",
+                persistAuthorization: true,
+            });
+
+            window.ui = ui;
+        };
+    </script>
+</body>
+</html>

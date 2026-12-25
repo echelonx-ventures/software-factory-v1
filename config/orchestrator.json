@@ -1,0 +1,35 @@
+
+{
+
+  "components": [
+
+    "frontend",
+
+    "backend",
+
+    "database",
+
+    "copy",
+
+    "qa"
+
+  ],
+
+  "default_models": {
+
+    "frontend": "qwen3-coder-next",
+
+    "backend": "codestral",
+
+    "database": "deepseek-coder:6.7b",
+
+    "copy": "gemma4",
+
+    "qa": "llama3:8b"
+
+  },
+
+  "max_parallel": 3
+
+}
+

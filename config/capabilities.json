@@ -1,0 +1,73 @@
+
+{
+
+  "project_types": [
+
+    "web_app",
+
+    "saas",
+
+    "api_service",
+
+    "automation",
+
+    "landing_page",
+
+    "mobile_app",
+
+    "desktop_app",
+
+    "cli_tool",
+
+    "browser_extension",
+
+    "custom"
+
+  ],
+
+  "capabilities": [
+
+    "frontend",
+
+    "backend",
+
+    "database",
+
+    "authentication",
+
+    "payments",
+
+    "notifications",
+
+    "dashboard",
+
+    "admin_panel",
+
+    "analytics",
+
+    "workflow_engine",
+
+    "api_integration",
+
+    "seo",
+
+    "copywriting",
+
+    "testing",
+
+    "deployment",
+
+    "mobile_ui",
+
+    "desktop_ui",
+
+    "cli_interface",
+
+    "browser_manifest",
+
+    "file_processing"
+
+  ]
+
+}
+

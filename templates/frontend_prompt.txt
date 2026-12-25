@@ -1,0 +1,2 @@
+Return premium Next.js + Tailwind code only.
+Responsive, modern, production-grade.

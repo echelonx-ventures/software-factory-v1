@@ -1,0 +1,172 @@
+{
+  "version": "2.0",
+  "name": "Sovereign Execution Graph V2",
+  "description": "Universal Build + QA + Security + Release task graph",
+
+  "global_rules": {
+    "max_parallel": 3,
+    "retry_limit": 2,
+    "require_parent_success": true,
+    "block_release_on_failures": true,
+    "artifact_root": "outputs",
+    "report_root": "reports"
+  },
+
+  "default_models": {
+    "planning": "phi4",
+    "frontend": "qwen3-coder-next",
+    "backend": "codestral",
+    "database": "deepseek-coder:6.7b",
+    "qa": "llama3:8b",
+    "security": "phi4",
+    "release": "llama3:8b"
+  },
+
+  "graph": [
+    {
+      "id": "planning",
+      "type": "build",
+      "module": "planning",
+      "title": "Master Project Plan",
+      "outputs": [
+        "outputs/planning/roadmap.md",
+        "outputs/planning/backlog.md"
+      ]
+    },
+
+    {
+      "id": "frontend_build",
+      "type": "build",
+      "module": "frontend",
+      "depends_on": ["planning"],
+      "title": "Frontend Application",
+      "outputs": [
+        "outputs/frontend/src/pages",
+        "outputs/frontend/components"
+      ]
+    },
+
+    {
+      "id": "backend_build",
+      "type": "build",
+      "module": "backend",
+      "depends_on": ["planning"],
+      "title": "Backend Services",
+      "outputs": [
+        "outputs/backend/routes",
+        "outputs/backend/services"
+      ]
+    },
+
+    {
+      "id": "database_build",
+      "type": "build",
+      "module": "database",
+      "depends_on": ["planning"],
+      "title": "Database Schema",
+      "outputs": [
+        "outputs/database/schema.sql",
+        "outputs/database/migrations"
+      ]
+    },
+
+    {
+      "id": "qa_unit",
+      "type": "qa",
+      "module": "qa",
+      "depends_on": [
+        "frontend_build",
+        "backend_build",
+        "database_build"
+      ],
+      "title": "Unit Testing",
+      "outputs": [
+        "reports/qa/unit_results.json"
+      ]
+    },
+
+    {
+      "id": "qa_integration",
+      "type": "qa",
+      "module": "qa",
+      "depends_on": [
+        "qa_unit"
+      ],
+      "title": "Integration Testing",
+      "outputs": [
+        "reports/qa/integration_results.json"
+      ]
+    },
+
+    {
+      "id": "qa_e2e",
+      "type": "qa",
+      "module": "qa",
+      "depends_on": [
+        "qa_integration"
+      ],
+      "title": "End to End Testing",
+      "outputs": [
+        "reports/qa/e2e_results.json"
+      ]
+    },
+
+    {
+      "id": "security_scan",
+      "type": "security",
+      "module": "security",
+      "depends_on": [
+        "frontend_build",
+        "backend_build",
+        "database_build"
+      ],
+      "title": "Security Audit",
+      "outputs": [
+        "reports/security/security_audit.md"
+      ]
+    },
+
+    {
+      "id": "performance_audit",
+      "type": "qa",
+      "module": "qa",
+      "depends_on": [
+        "frontend_build",
+        "backend_build"
+      ],
+      "title": "Performance Audit",
+      "outputs": [
+        "reports/qa/performance.json"
+      ]
+    },
+
+    {
+      "id": "release_docs",
+      "type": "release",
+      "module": "release",
+      "depends_on": [
+        "qa_e2e",
+        "security_scan",
+        "performance_audit"
+      ],
+      "title": "Release Documentation",
+      "outputs": [
+        "reports/release/checklist.md",
+        "reports/release/changelog.md"
+      ]
+    },
+
+    {
+      "id": "release_ready",
+      "type": "release",
+      "module": "release",
+      "depends_on": [
+        "release_docs"
+      ],
+      "title": "Launch Approval",
+      "outputs": [
+        "reports/release/final_status.json"
+      ]
+    }
+  ]
+}

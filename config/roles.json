@@ -1,0 +1,12 @@
+{
+  "roles": [
+    "planning",
+    "frontend",
+    "backend",
+    "copy",
+    "analysis",
+    "qa",
+    "devops",
+    "marketing"
+  ]
+}

@@ -1,0 +1,29 @@
+
+1. Start Redis:
+
+docker run -d --name redis-v2 -p 6379:6379 redis:7
+
+2. Start Backend:
+
+cd backend
+
+uvicorn app.main:app --host 127.0.0.1 --port 8001
+
+3. Start Worker:
+
+cd workers
+
+python3 worker.py
+
+4. Create project using JWT:
+
+POST /projects
+
+5. Check project list:
+
+GET /projects
+
+Status flow:
+
+queued -> running -> done
+

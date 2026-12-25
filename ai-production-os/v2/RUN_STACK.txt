@@ -1,0 +1,13 @@
+
+cd ~/projects/software-factory-v1/ai-production-os/v2
+
+docker compose -f infra/docker-compose.yml up --build
+
+Frontend:
+
+http://localhost:3000
+
+Backend:
+
+http://localhost:8001/health
+

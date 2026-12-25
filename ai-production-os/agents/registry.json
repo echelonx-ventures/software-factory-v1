@@ -1,0 +1,50 @@
+{
+  "planning": {
+    "title": "Planner Agent",
+    "purpose": "Convert prompt into execution strategy",
+    "default_model": "phi4",
+    "outputs": ["prd.md", "architecture.md", "graph.json"]
+  },
+  "database": {
+    "title": "DB Architect Agent",
+    "purpose": "Generate schema, migrations, performance design",
+    "default_model": "deepseek-coder:6.7b",
+    "outputs": ["schema.sql", "migrations.sql"]
+  },
+  "backend": {
+    "title": "Backend Agent",
+    "purpose": "Generate APIs, services, auth, workers",
+    "default_model": "codestral",
+    "outputs": ["main.py", "routes/*", "services/*"]
+  },
+  "frontend": {
+    "title": "Frontend Agent",
+    "purpose": "Generate UI/UX and Next.js app",
+    "default_model": "qwen3-coder-next",
+    "outputs": ["app/*", "components/*"]
+  },
+  "qa": {
+    "title": "QA Agent",
+    "purpose": "Tests, breakpoints, regression checks",
+    "default_model": "llama3:8b",
+    "outputs": ["tests/*", "qa_report.md"]
+  },
+  "security": {
+    "title": "Security Agent",
+    "purpose": "Auth audit, secrets scan, abuse prevention",
+    "default_model": "phi4",
+    "outputs": ["security_report.md"]
+  },
+  "review": {
+    "title": "Super Integrator",
+    "purpose": "Merge outputs, remove contradictions, upgrade quality",
+    "default_model": "phi4",
+    "outputs": ["master_review.md", "fix_plan.md"]
+  },
+  "release": {
+    "title": "Release Agent",
+    "purpose": "Package, version, deploy plan",
+    "default_model": "phi4",
+    "outputs": ["release.zip", "deploy.md"]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "backend": {
+    "must_include": [
+      "FastAPI",
+      "@app",
+      "BaseModel"
+    ],
+    "must_not_include": [
+      "leads = []",
+      "in-memory",
+      "TODO",
+      "placeholder"
+    ]
+  },
+
+  "frontend": {
+    "must_include": [
+      "export default",
+      "className",
+      "return ("
+    ],
+    "must_not_include": [
+      "lorem ipsum",
+      "TODO"
+    ]
+  },
+
+  "copy": {
+    "must_include": [
+      "CTA"
+    ],
+    "must_not_include": [
+      "generic"
+    ]
+  }
+}

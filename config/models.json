@@ -1,0 +1,11 @@
+{
+  "models": [
+    "Auto Route",
+    "phi4",
+    "codestral",
+    "gemma4",
+    "qwen3-coder-next",
+    "llama3:8b",
+    "deepseek-coder:6.7b"
+  ]
+}

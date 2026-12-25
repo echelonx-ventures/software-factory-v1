@@ -1,0 +1,2 @@
+cd ~/projects/software-factory-v1/ai-production-os
+docker compose -f infra/docker/docker-compose.yml up

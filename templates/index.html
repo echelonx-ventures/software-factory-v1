@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<title>Software Factory</title>
+<style>
+body { font-family: Arial; max-width: 1000px; margin: auto; padding: 20px; }
+textarea { width: 100%; height: 260px; }
+button { padding: 10px 20px; margin-right: 10px; }
+pre { background: #111; color: #0f0; padding: 15px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Software Factory V1</h1>
+
+<form method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<textarea name="prompt">{{ prompt }}</textarea><br><br>
+<button name="action" value="generate">Generate Graph</button>
+<button name="action" value="queue">Generate + Queue</button>
+</form>
+
+{% if graph %}
+<h2>Graph ID: {{ graph.graph_id }}</h2>
+<pre>{{ graph_json }}</pre>
+{% endif %}
+
+</body>
+</html>

@@ -1,0 +1,52 @@
+# Environment files (secrets)
+.env
+.env.local
+.env.production
+.env.*.local
+
+# PID files
+*.pid
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Generated files
+generated/
+graph/
+queue/
+outputs/
+tmp/
+
+# Node
+node_modules/
+
+# Docker
+docker-compose.override.yml

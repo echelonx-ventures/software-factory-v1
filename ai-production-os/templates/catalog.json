@@ -1,0 +1,10 @@
+{
+  "templates": [
+    {"name": "SaaS CRM", "key": "saas_crm", "price": 99},
+    {"name": "Marketplace App", "key": "marketplace", "price": 149},
+    {"name": "Astrology Platform", "key": "astrology_platform", "price": 199},
+    {"name": "ERP System", "key": "erp_system", "price": 299},
+    {"name": "EdTech Platform", "key": "education_platform", "price": 249},
+    {"name": "Landing Page", "key": "landing_page", "price": 49}
+  ]
+}

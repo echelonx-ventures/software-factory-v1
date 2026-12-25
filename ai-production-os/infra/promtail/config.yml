@@ -1,0 +1,259 @@
+# Promtail configuration - collects logs from all containers and sends to Loki
+# Runs as a sidecar/daemon alongside each service container
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    batchwait: 1s
+    batchsize: 102400
+    backoff_config:
+      min_period: 500ms
+      max_period: 5m
+      max_retries: 10
+    timeout: 10s
+
+scrape_configs:
+  # API service logs
+  - job_name: api
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            level: level
+            message: message
+            service: service
+            request_id: request_id
+      - timestamps:
+          - source: timestamp
+            format: ISO8601
+      - labels:
+          service: api
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: api
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/api/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Worker service logs
+  - job_name: worker
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            level: level
+            message: message
+            service: service
+            request_id: request_id
+            org_id: org_id
+      - timestamps:
+          - source: timestamp
+            format: ISO8601
+      - labels:
+          service: worker
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: worker
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/worker/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Orchestrator service logs
+  - job_name: orchestrator
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            level: level
+            message: message
+            service: service
+      - timestamps:
+          - source: timestamp
+            format: ISO8601
+      - labels:
+          service: orchestrator
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: orchestrator
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/orchestrator/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Frontend logs (proxy access/error logs)
+  - job_name: frontend
+    pipeline_stages:
+      - regex:
+          expression: '(?P<remote_addr>[\d.]+) - (?P<remote_user>\S+) \[(?P<time_local>[^\]]+)\] "(?P<method>\w+) (?P<path>\S+) (?P<protocol>[^"]+)" (?P<status>\d+) (?P<body_bytes>\d+)'
+      - timestamp:
+          source: time_local
+          format: "02/Jan/2006:15:04:05 -0700"
+      - labels:
+          service: frontend
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: frontend
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/frontend/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # PostgreSQL logs (captured via Docker json-file logging driver)
+  - job_name: postgres
+    pipeline_stages:
+      - json:
+          expressions:
+            log: log
+            stream: stream
+            attrs: attrs
+      - regex:
+          expression: '^(?P<log_level>[A-Z]+):\s+(?P<message>.*)'
+      - labels:
+          service: postgres
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: postgres
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/lib/docker/containers/*/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Redis logs
+  - job_name: redis
+    pipeline_stages:
+      - json:
+          expressions:
+            log: log
+            stream: stream
+      - regex:
+          expression: '^\d+:\w+\s+(?P<message>.*)'
+      - labels:
+          service: redis
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: redis
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/lib/docker/containers/*/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Prometheus logs
+  - job_name: prometheus
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: ts
+            level: level
+            msg: msg
+      - labels:
+          service: prometheus
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: prometheus
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/prometheus/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Grafana logs
+  - job_name: grafana
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: ts
+            level: level
+            msg: msg
+      - labels:
+          service: grafana
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: grafana
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/grafana/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Loki logs (self-monitoring)
+  - job_name: loki
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: ts
+            level: level
+            msg: msg
+      - labels:
+          service: loki
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: loki
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/loki/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Alertmanager logs
+  - job_name: alertmanager
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: ts
+            level: level
+            msg: msg
+      - labels:
+          service: alertmanager
+          environment: "{{ ENVIRONMENT }}"
+      - static_labels:
+          service: alertmanager
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/log/ai-production-os/alertmanager/*.log
+          environment: "{{ ENVIRONMENT }}"
+
+  # Generic Docker logs fallback - captures any Docker container logs not matched above
+  - job_name: docker
+    pipeline_stages:
+      - json:
+          expressions:
+            log: log
+            stream: stream
+            attrs: attrs
+          drop_malformed: true
+      - labels:
+          stream: stream
+      - static_labels:
+          service: docker
+          environment: "{{ ENVIRONMENT }}"
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          __path__: /var/lib/docker/containers/*/*.log
+          environment: "{{ ENVIRONMENT }}"

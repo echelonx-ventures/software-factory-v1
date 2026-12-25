@@ -1,0 +1,73 @@
+
+{
+
+  "intents": {
+
+    "software_project": {
+
+      "keywords": ["app","saas","crm","website","portal","dashboard","backend","frontend","api","system","platform"],
+
+      "subintents": ["web_app","mobile_app","api_service","saas","automation_platform"]
+
+    },
+
+    "image_generation": {
+
+      "keywords": ["image","photo","picture","logo","poster","banner","art","draw","illustration","render"],
+
+      "subintents": ["logo","realistic","marketing_banner","diagram","portrait"]
+
+    },
+
+    "writing": {
+
+      "keywords": ["write","blog","email","caption","copy","content","article","sales letter","script"],
+
+      "subintents": ["sales_copy","email","blog","social_post","proposal"]
+
+    },
+
+    "research": {
+
+      "keywords": ["research","analyze","study","competitor","market","compare","trends","report"],
+
+      "subintents": ["market_research","competitor_analysis","reporting"]
+
+    },
+
+    "automation": {
+
+      "keywords": ["automation","workflow","bot","scheduler","auto reply","whatsapp bot","zap"],
+
+      "subintents": ["lead_automation","ops_automation","notification_flow"]
+
+    },
+
+    "data_task": {
+
+      "keywords": ["excel","csv","sql","rows","sheet","database cleanup","data","metrics"],
+
+      "subintents": ["cleanup","analysis","dashboard_data"]
+
+    },
+
+    "business_strategy": {
+
+      "keywords": ["revenue","growth","sales plan","pricing","go to market","business plan"],
+
+      "subintents": ["pricing","growth_plan","sales_strategy"]
+
+    },
+
+    "general_request": {
+
+      "keywords": [],
+
+      "subintents": ["general"]
+
+    }
+
+  }
+
+}
+

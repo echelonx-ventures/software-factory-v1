@@ -1,0 +1,6 @@
+docker compose down
+docker compose up
+
+OPEN:
+Frontend: http://localhost:3000
+API:      http://localhost:8000

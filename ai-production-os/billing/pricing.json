@@ -1,0 +1,36 @@
+{
+  "tiers": {
+    "starter": {
+      "monthly_cost": 199,
+      "quotas": {
+        "builds": 10,
+        "tokens_k": 100,
+        "api_requests": 1000000
+      }
+    },
+    "growth": {
+      "monthly_cost": 999,
+      "quotas": {
+        "builds": 50,
+        "tokens_k": 500,
+        "api_requests": 5000000
+      }
+    },
+    "pro": {
+      "monthly_cost": 2999,
+      "quotas": {
+        "builds": 200,
+        "tokens_k": 2000,
+        "api_requests": 20000000
+      }
+    },
+    "enterprise": {
+      "monthly_cost": 10000,
+      "quotas": {
+        "builds": null,
+        "tokens_k": null,
+        "api_requests": null
+      }
+    }
+  }
+}

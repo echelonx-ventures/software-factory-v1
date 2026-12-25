@@ -1,0 +1,23 @@
+
+{
+
+  "intents": [
+
+    "software_project",
+
+    "image_generation",
+
+    "writing",
+
+    "research",
+
+    "automation",
+
+    "data_task",
+
+    "general_request"
+
+  ]
+
+}
+

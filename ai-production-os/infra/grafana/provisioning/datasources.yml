@@ -1,0 +1,64 @@
+# Grafana Datasource Provisioning
+# Automatically configures data sources on Grafana startup
+# See: https://grafana.com/docs/grafana/latest/administration/provisioning/#datasources
+
+apiVersion: 1
+
+datasources:
+  # Prometheus - primary metrics datasource
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: "10s"
+      httpMethod: POST
+      queryTimeout: "60s"
+    editable: false
+    version: 1
+
+  # Loki - log aggregation datasource
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        - datasourceUid: prometheus
+          matcherRegex: '"request_id":"([^"]+)"'
+          name: RequestID
+          url: '$__value'
+          datasourceName: Prometheus
+    editable: false
+    version: 1
+
+  # PostgreSQL - business metrics and reporting queries
+  - name: PostgreSQL
+    type: postgres
+    access: proxy
+    url: postgres:5432
+    database: ${POSTGRES_DB:-ai_os}
+    user: ${POSTGRES_USER:-postgres}
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD:-changeme}
+    jsonData:
+      sslmode: disable
+      maxOpenConns: 10
+      maxIdleConns: 5
+      connMaxLifetime: 14400
+      postgresVersion: 1600
+      timescaledb: false
+    editable: false
+    version: 1
+
+  # Alertmanager - alert lifecycle management
+  - name: Alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    jsonData:
+      implementation: prometheus
+    editable: false
+    version: 1

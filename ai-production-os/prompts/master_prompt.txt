@@ -1,0 +1,8 @@
+Analyze requirement.
+Break into modules.
+Break modules into tasks.
+Assign best model.
+Generate outputs.
+Run QA.
+Merge deliverables.
+Ship final result.

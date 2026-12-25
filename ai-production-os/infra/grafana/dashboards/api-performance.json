@@ -1,0 +1,290 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Request Rate & Throughput",
+      "type": "row"
+    },
+    {
+      "id": 1,
+      "title": "Request Rate by Endpoint",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_requests_total[5m])",
+          "legendFormat": "{{ method }} {{ endpoint }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Requests/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true, "alignAsTable": true, "avg": true, "max": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "id": 101,
+      "title": "Response Time by Endpoint",
+      "type": "row"
+    },
+    {
+      "id": 2,
+      "title": "Response Time by Endpoint (p95)",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "histogram_quantile(0.95, rate(ai_os_http_request_duration_seconds_bucket[5m])) by (endpoint)",
+          "legendFormat": "{{ endpoint }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "p95 Duration (s)", "format": "s", "min": 0 }],
+      "yaxis": { "align": true, "format": "s", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true, "alignAsTable": true, "avg": true, "max": true }
+    },
+    {
+      "id": 3,
+      "title": "Response Time Heatmap by Endpoint",
+      "type": "heatmap",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_request_duration_seconds_bucket[5m])",
+          "format": "heatmap",
+          "legendFormat": "{{ le }}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 26 },
+      "id": 102,
+      "title": "Error Rates",
+      "type": "row"
+    },
+    {
+      "id": 4,
+      "title": "Error Rate by Endpoint",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 27 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_requests_total{status_code=~\"5..\"}[5m]) by (endpoint)",
+          "legendFormat": "5xx - {{ endpoint }}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_requests_total{status_code=~\"4..\"}[5m]) by (endpoint)",
+          "legendFormat": "4xx - {{ endpoint }}",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Errors/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 35 },
+      "id": 103,
+      "title": "Rate Limiting & Caching",
+      "type": "row"
+    },
+    {
+      "id": 5,
+      "title": "Rate Limit Triggers",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_rate_limit_exceeded_total[5m])",
+          "legendFormat": "{{ org_id }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Rate limit hits/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "id": 6,
+      "title": "Cache Hit/Miss Ratio",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_cache_hits_total[5m]) / (rate(ai_os_cache_hits_total[5m]) + rate(ai_os_cache_misses_total[5m])) * 100",
+          "legendFormat": "Cache hit rate %",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_cache_misses_total[5m]) / (rate(ai_os_cache_hits_total[5m]) + rate(ai_os_cache_misses_total[5m])) * 100",
+          "legendFormat": "Cache miss rate %",
+          "refId": "B"
+        }
+      ],
+      "yAxes": [{ "label": "Percentage", "format": "percent", "min": 0, "max": 100 }],
+      "yaxis": { "align": true, "format": "percent", "min": 0, "max": 100 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 44 },
+      "id": 104,
+      "title": "Circuit Breakers & Idempotency",
+      "type": "row"
+    },
+    {
+      "id": 7,
+      "title": "Circuit Breaker States",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 45 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "ai_os_circuit_breaker_state",
+          "legendFormat": "{{ service }}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 2 }
+            ]
+          },
+          "mappings": [
+            { "options": { "0": { "text": "CLOSED" } }, "type": "value" },
+            { "options": { "1": { "text": "HALF-OPEN" } }, "type": "value" },
+            { "options": { "2": { "text": "OPEN" } }, "type": "value" }
+          ]
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Idempotency Key Hits",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 45 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_idempotency_key_hits_total[5m])",
+          "legendFormat": "{{ org_id }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Hits/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true }
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 53 },
+      "id": 105,
+      "title": "API Key Usage",
+      "type": "row"
+    },
+    {
+      "id": 9,
+      "title": "API Key Usage by Organization",
+      "type": "graph",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(ai_os_http_requests_total{status_code!~\"2..\"}[5m]) by (org_id)",
+          "legendFormat": "{{ org_id }}",
+          "refId": "A"
+        }
+      ],
+      "yAxes": [{ "label": "Requests/sec", "format": "reqps", "min": 0 }],
+      "yaxis": { "align": true, "format": "reqps", "min": 0 },
+      "xaxis": { "mode": "time" },
+      "fill": 1,
+      "lines": true,
+      "legend": { "show": true, "alignAsTable": true, "avg": true, "max": true }
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": ["ai-production-os", "api", "performance"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".+",
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "includeAll": true,
+        "label": "Endpoint",
+        "multi": true,
+        "name": "endpoint",
+        "query": {
+          "query": "label_values(ai_os_http_requests_total, endpoint)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["5s", "10s", "15s", "30s", "1m", "5m", "15m"],
+    "time_options": ["5m", "15m", "1h", "6h", "24h", "7d", "30d"]
+  },
+  "timezone": "browser",
+  "title": "API Performance",
+  "uid": "api-performance",
+  "version": 1
+}
