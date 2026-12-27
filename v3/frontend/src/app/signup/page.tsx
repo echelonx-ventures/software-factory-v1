@@ -177,6 +177,14 @@ export default function SignupPage() {
 
         <SignInProviders />
 
+        {site.legal_published && (
+          <p className="text-center text-xs text-zinc-500">
+            By creating an account you agree to the{" "}
+            <Link href="/terms" target="_blank" className="underline hover:text-zinc-300">Terms</Link> and{" "}
+            <Link href="/privacy" target="_blank" className="underline hover:text-zinc-300">Privacy Policy</Link>.
+          </p>
+        )}
+
         <p className="text-center text-sm text-zinc-500">
           Already have an account?{" "}
           <Link href="/login" className="text-sky-400 hover:text-sky-300">

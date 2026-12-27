@@ -57,7 +57,7 @@ export default function ConfigField({ field, value, onChange, secretSaved, model
         {!field.required && <span className="text-zinc-500"> (optional)</span>}
       </label>
       {field.kind === "longtext" ? (
-        <textarea rows={3} required={required} {...common} />
+        <textarea rows={String(value ?? "").length > 500 ? 16 : 3} required={required} {...common} />
       ) : field.kind === "select" ? (
         <select required={required} {...common}>
           {field.choices?.map((choice) => (

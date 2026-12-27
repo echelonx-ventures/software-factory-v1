@@ -25,8 +25,8 @@ from core import config_store, subscriptions
 from core.config_store import Provider, load_providers, seal
 from core.database import get_db_session
 from core.rbac import platform_admin_exists, require_platform_admin
-from platform_config import ai, mail, payments, signin
-from platform_config.catalog import PROVIDER_KINDS, SETTING_GROUPS, SETTINGS, clean_provider, clean_value
+from platform_config import ai, mail, payments, signin, storage
+from platform_config.catalog import PROVIDER_KINDS, SETTING_GROUPS, SETTINGS, check_settings, clean_provider, clean_value
 
 router = APIRouter(prefix="/admin", tags=["v1-admin"])
 admin = APIRouter(dependencies=[Depends(require_platform_admin)])
@@ -271,9 +271,11 @@ async def test_provider(
                 message = "Customers will see your instructions."
             else:
                 message = await payments.create_client(p.type, p.config, p.secrets).check()
+        elif p.kind == "backup":
+            message = await asyncio.to_thread(lambda: storage.S3Storage(p.config, p.secrets).check())
         else:
             message = await signin.check(p.type, p.config, p.secrets)
-    except (ai.LLMError, mail.MailError, payments.PaymentError, signin.SignInError) as exc:
+    except (ai.LLMError, mail.MailError, payments.PaymentError, signin.SignInError, storage.StorageError) as exc:
         error = str(exc)
     await session.execute(
         text("UPDATE providers SET tested_at = NOW(), test_error = :error WHERE id = :id"),
@@ -290,13 +292,15 @@ async def _save_settings(session: AsyncSession, values: Dict[str, Any]) -> None:
     unknown = values.keys() - SETTINGS.keys()
     if unknown:
         raise ValueError(f"Unknown setting: {', '.join(sorted(unknown))}")
-    for key, value in values.items():
+    cleaned = {key: clean_value(SETTINGS[key], value) for key, value in values.items()}
+    check_settings({**{key: config_store.setting(key) for key in SETTINGS}, **cleaned})
+    for key, value in cleaned.items():
         await session.execute(
             text(
                 "INSERT INTO platform_settings (key, value) VALUES (:key, :value) "
                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()"
             ),
-            {"key": key, "value": json.dumps(clean_value(SETTINGS[key], value))},
+            {"key": key, "value": json.dumps(value)},
         )
 
 
@@ -438,6 +442,43 @@ async def record_payment(
     await _audit(session, user, "payment_recorded", "subscription", {"id": str(sub.id), "amount": float(sub.amount)})
     await subscriptions.record_manual_payment(session, sub)
     return await manual_payments(session)
+
+
+# -- Backups ------------------------------------------------------------------
+# Made by the backup service (backup/backup.py), which looks for requests here.
+
+
+@admin.get("/backups")
+async def list_backups(session: AsyncSession = Depends(get_db_session)) -> List[Dict[str, Any]]:
+    rows = await session.execute(
+        text(
+            "SELECT id, status, file_name, size, copies, error, created_at, finished_at FROM backups "
+            "ORDER BY created_at DESC LIMIT 30"
+        )
+    )
+    return [
+        {
+            "id": str(r[0]), "status": r[1], "file_name": r[2], "size": r[3], "copies": r[4], "error": r[5],
+            "created_at": r[6].isoformat(), "finished_at": r[7].isoformat() if r[7] else None,
+        }
+        for r in rows.fetchall()
+    ]
+
+
+@admin.post("/backups", status_code=202)
+async def request_backup(
+    user: dict = Depends(get_current_user), session: AsyncSession = Depends(get_db_session)
+) -> List[Dict[str, Any]]:
+    """Ask for a backup now, unless one is already waiting."""
+    await session.execute(
+        text(
+            "INSERT INTO backups (status) SELECT 'requested' "
+            "WHERE NOT EXISTS (SELECT 1 FROM backups WHERE status = 'requested')"
+        )
+    )
+    await _audit(session, user, "backup_requested", "platform", {})
+    await session.commit()
+    return await list_backups(session)
 
 
 router.include_router(admin)

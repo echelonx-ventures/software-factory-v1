@@ -1,5 +1,8 @@
 # Disaster Recovery Runbook
 
+> **Outdated.** This describes an earlier design and scripts that the Docker setup does not use.
+> For the backups that really run, and how to restore them, see "Backups" in the [README](../README.md).
+
 > **AI Production OS** -- Actionable procedures for disaster recovery scenarios.
 >
 > - **RTO (Recovery Time Objective):** 1 hour

@@ -22,6 +22,7 @@ export interface Site {
   signup_enabled: boolean;
   password_min_length: number;
   setup_required: boolean;
+  legal_published: boolean;
   sign_in_providers: { id: string; name: string }[];
   plans: PublicPlan[];
 }

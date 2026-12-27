@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { FormError } from "@/components/AuthCard";
 import Navbar from "@/components/Navbar";
 import PlanFeatures from "@/components/PlanFeatures";
@@ -48,7 +49,7 @@ const POLL_MS = 5000;
 
 export default function BillingPage() {
   const { user } = useAuth();
-  const { plans, support_email } = useSite();
+  const { plans, support_email, legal_published } = useSite();
   const [plan, setPlan] = useState<CurrentPlan | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   /** Stays null for members who may not manage billing. */
@@ -237,6 +238,13 @@ export default function BillingPage() {
             </p>
           )}
         </section>
+
+        {legal_published && providers.length > 0 && (
+          <p className="text-sm text-zinc-400">
+            Subscriptions renew every month until cancelled. See the{" "}
+            <Link href="/refunds" target="_blank" className="text-sky-400 hover:text-sky-300">refund policy</Link>.
+          </p>
+        )}
 
         {payments.length > 0 && (
           <section className="space-y-4">

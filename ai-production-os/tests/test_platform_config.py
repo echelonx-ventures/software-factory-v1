@@ -264,6 +264,46 @@ def test_settings_apply_without_a_restart(admin):
         time.sleep(11)
 
 
+def test_legal_pages(admin):
+    before = admin.ok("GET", "/api/v1/admin/settings")
+    visitor = Client()
+    assert visitor.call("GET", "/api/v1/site/legal/terms")[0] == 404  # drafts are not public
+    status, message = admin.call("PUT", "/api/v1/admin/settings", {"legal_published": True})
+    assert status == 400 and "Legal name of your business" in message
+    try:
+        admin.ok("PUT", "/api/v1/admin/settings", {
+            "legal_published": True, "business_name": "Acme Ltd", "business_address": "1 Main St",
+            "governing_law": "India", "support_email": "help@example.com"})
+        time.sleep(11)
+        for page in ("terms", "privacy", "refunds"):
+            text = visitor.ok("GET", f"/api/v1/site/legal/{page}")["text"]
+            assert "help@example.com" in text and "{" not in text
+        assert "Acme Ltd" in visitor.ok("GET", "/api/v1/site/legal/terms")["text"]
+        assert visitor.call("GET", "/api/v1/site/legal/other")[0] == 404
+    finally:
+        admin.ok("PUT", "/api/v1/admin/settings", before)
+        time.sleep(11)
+
+
+def test_backups(admin):
+    first = admin.ok("POST", "/api/v1/admin/backups")
+    assert first[0]["status"] in ("requested", "running", "done", "failed")
+    admin.ok("POST", "/api/v1/admin/backups")
+    waiting = [b for b in admin.ok("GET", "/api/v1/admin/backups") if b["status"] == "requested"]
+    assert len(waiting) <= 1
+    assert Client().register().call("GET", "/api/v1/admin/backups")[0] == 403
+
+
+def test_backup_storage_errors_are_explained(admin):
+    values = {"endpoint": "http://127.0.0.1:9", "region": "auto", "bucket": "b", "folder": "f",
+              "access_key_id": "id", "secret_access_key": "hidden-secret"}
+    added = admin.ok("POST", "/api/v1/admin/providers", {"kind": "backup", "type": "s3", "name": "Store", "values": values})
+    result = admin.ok("POST", f"/api/v1/admin/providers/{added['id']}/test")
+    assert not result["ok"] and "Cannot reach the storage" in result["message"]
+    assert "hidden-secret" not in json.dumps(admin.ok("GET", "/api/v1/admin/providers"))
+    admin.ok("DELETE", f"/api/v1/admin/providers/{added['id']}")
+
+
 def test_plans(admin):
     plans = admin.ok("GET", "/api/v1/admin/plans")
     customer = Client().register()

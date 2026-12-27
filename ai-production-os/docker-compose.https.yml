@@ -1,0 +1,31 @@
+# Puts the website on the internet with HTTPS. scripts/setup.sh turns this on when given a domain.
+# Caddy gets and renews the certificate by itself; ports 80 and 443 must be reachable.
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: always
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+    networks:
+      - default
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  frontend:
+    ports: !reset [] # only reachable through Caddy
+
+volumes:
+  caddy_data:
+  caddy_config:
