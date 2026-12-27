@@ -16,6 +16,8 @@ Routes:
     POST /auth/password/reset
     POST /auth/oauth/{provider_id}/start
     POST /auth/oauth/{provider_id}/finish
+    POST /auth/email/send-code
+    POST /auth/email/confirm
     GET  /auth/saml/metadata
     POST /auth/saml/acs
     POST /auth/mfa/setup
@@ -50,7 +52,7 @@ from core.models import (
     OAuthAccount,
     PasswordHistory,
 )
-from core import mailer
+from core import email_confirmation, mailer
 from platform_config import signin
 from core.auth_core import (
     hash_token,
@@ -270,6 +272,7 @@ async def _create_workspace(
 async def register(
     req: RegisterRequest,
     request: Request,
+    background: BackgroundTasks,
     db: AsyncSession = Depends(get_db_session),
 ):
     """
@@ -331,6 +334,9 @@ async def register(
     )
 
     await db.commit()
+    must_confirm = await email_confirmation.is_needed(db, str(user.id))
+    if must_confirm:
+        await email_confirmation.send_code(db, background, str(user.id))
 
     return {
         "access_token": access_token,
@@ -342,6 +348,7 @@ async def register(
             "full_name": user.full_name,
             "org_id": org_id,
             "mfa_enabled": user.mfa_enabled,
+            "must_confirm_email": must_confirm,
         },
     }
 
@@ -603,7 +610,38 @@ async def me(
         "org_id": await get_default_org_id(db, str(record.id)),
         "mfa_enabled": record.mfa_enabled,
         "is_platform_admin": record.role == "platform_admin",
+        "must_confirm_email": await email_confirmation.is_needed(db, str(record.id)),
     }
+
+
+# ---------------------------------------------------------------------------
+# Email confirmation
+# ---------------------------------------------------------------------------
+
+class EmailCode(BaseModel):
+    code: str = Field(..., max_length=20)
+
+
+@router.post("/email/send-code")
+async def send_email_code(
+    background: BackgroundTasks,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Email the signed-in user a new code."""
+    await email_confirmation.send_code(db, background, user["user_id"])
+    return {"ok": True}
+
+
+@router.post("/email/confirm")
+async def confirm_email(
+    req: EmailCode,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Confirm the signed-in user's address with the code from the email."""
+    await email_confirmation.confirm(db, user["user_id"], req.code)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

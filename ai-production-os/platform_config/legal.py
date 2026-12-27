@@ -52,7 +52,7 @@ This policy explains how {business_name}, {business_address}, handles personal d
 ## What we collect
 - Account details: your name, email address and password. The password is stored only in a form that cannot be read back.
 - What you create: project names, your descriptions and the generated code.
-- Payments: your plan, amounts and dates. Card and bank details go directly to the payment provider; we never receive them.
+- Payments: your plan, amounts and dates, and the billing name, address and tax number you enter for invoices. Card and bank details go directly to the payment provider; we never receive them.
 - Technical data: IP address, browser type and sign-in times, used for security and to prevent abuse.
 
 ## Why we use it

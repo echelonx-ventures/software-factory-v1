@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config_store import load_providers, plans, setting
 from core.database import get_db_session
 from core.rbac import platform_admin_exists
+from platform_config.places import COUNTRIES, REGIONS
 
 router = APIRouter(prefix="/site", tags=["v1-site"])
 
@@ -23,6 +24,7 @@ PUBLIC_SETTINGS = (
 async def site(session: AsyncSession = Depends(get_db_session)) -> Dict[str, Any]:
     return {
         **{key: setting(key) for key in PUBLIC_SETTINGS},
+        "tax": setting("tax_prices") if setting("tax_enabled") else None,
         "setup_required": not await platform_admin_exists(session),
         "sign_in_providers": [{"id": p.id, "name": p.name} for p in await load_providers(session, "signin")],
         "plans": [
@@ -33,6 +35,15 @@ async def site(session: AsyncSession = Depends(get_db_session)) -> Dict[str, Any
             for p in plans() if p.is_public
         ],
     }
+
+
+@router.get("/places")
+async def places() -> Dict[str, Any]:
+    """Countries, and the regions of those where a region must be chosen from a list."""
+    def options(names: Dict[str, str]) -> list:
+        return [{"code": code, "name": name} for code, name in names.items()]
+
+    return {"countries": options(COUNTRIES), "regions": {country: options(r) for country, r in REGIONS.items()}}
 
 
 LEGAL_PAGES = {"terms": "Terms of Service", "privacy": "Privacy Policy", "refunds": "Refund Policy"}

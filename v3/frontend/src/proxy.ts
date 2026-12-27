@@ -23,5 +23,7 @@ export const config = {
     "/billing/:path*",
     "/admin/:path*",
     "/setup",
+    "/confirm-email",
+    "/invoices/:path*",
   ],
 };

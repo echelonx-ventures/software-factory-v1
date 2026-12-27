@@ -8,9 +8,11 @@ against it, so a new option only has to be described here.
 from __future__ import annotations
 
 import re
+import zoneinfo
 from typing import Any, Dict, List, Optional, Tuple
 
 from platform_config import legal
+from platform_config.places import COUNTRIES, check_gstin
 
 Field = Dict[str, Any]
 
@@ -262,6 +264,9 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
         "label": "Accounts",
         "fields": [
             _field("signup_enabled", "New people can sign up", "boolean", default=True),
+            _field("confirm_email", "New customers must confirm their email address", "boolean", default=True,
+                   help="They can't build or pay before entering a code we email them. Needs an email provider; "
+                        "until there is one, nobody is asked."),
             _field("password_min_length", "Shortest password", "integer", default=12, min=8, max=64, required=True),
             _field("lockout_attempts", "Wrong passwords before an account locks", "integer", default=5, min=3, max=50, required=True),
             _field("lockout_minutes", "Minutes an account stays locked", "integer", default=15, min=1, max=1440, required=True),
@@ -283,6 +288,28 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
             _field("payment_grace_days", "Days to wait for a late manual payment", "integer", default=3, min=0, max=60,
                    required=True, help="Then the customer goes back to the starting plan. Stripe and Razorpay use the "
                                        "retry rules of your account there."),
+        ],
+    },
+    {
+        "label": "Tax and invoices",
+        "fields": [
+            _field("tax_enabled", "Charge tax and issue invoices", "boolean", default=False,
+                   help="Applies to new subscriptions. Set the rates under Admin, Tax. Your business name and address "
+                        "are under Legal pages. Ask an accountant what applies to you."),
+            _field("tax_prices", "The prices of your plans", "select", default="included", required=True,
+                   choices=[{"value": "included", "label": "include tax"},
+                            {"value": "added", "label": "do not include tax: it is added at checkout"}]),
+            _field("business_country", "Country of your business", "select",
+                   choices=[{"value": code, "label": name} for code, name in COUNTRIES.items()]),
+            _field("tax_number", "Your tax number", help="For example your GSTIN or VAT number. Printed on invoices."),
+            _field("tax_service_code", "Service code", help="Printed on invoices. In India, the SAC of your service."),
+            _field("invoice_prefix", "Invoice numbers start with", default="INV", required=True,
+                   help="Up to 4 letters or digits. Numbers look like INV/2027/0001."),
+            _field("invoice_year_start", "First month of your financial year (1 to 12)", "integer", default=1, min=1,
+                   max=12, required=True, help="Invoice numbers start again each year. In India this is 4, for April."),
+            _field("business_timezone", "Time zone of your business", default="UTC", required=True,
+                   help="Decides the date on invoices, for example Asia/Kolkata."),
+            _field("invoice_footer", "Text at the bottom of invoices", "longtext"),
         ],
     },
     {
@@ -313,6 +340,19 @@ def check_settings(values: Dict[str, Any]) -> None:
         missing = [SETTINGS[key]["label"] for key in needed if not values[key]]
         if missing:
             raise ValueError(f"Before showing the legal pages, fill in: {', '.join(missing)}")
+    if values["tax_enabled"]:
+        needed = ("business_name", "business_address", "business_country", "tax_number")
+        missing = [SETTINGS[key]["label"] for key in needed if not values[key]]
+        if missing:
+            raise ValueError(f"Before charging tax, fill in: {', '.join(missing)}")
+        if values["business_country"] == "IN":
+            check_gstin(values["tax_number"])
+    if not re.fullmatch(r"[A-Za-z0-9]{1,4}", values["invoice_prefix"]):
+        raise ValueError("Invoice numbers must start with 1 to 4 letters or digits")
+    try:
+        zoneinfo.ZoneInfo(values["business_timezone"])
+    except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        raise ValueError("The time zone must be a name such as Asia/Kolkata or Europe/London") from None
 
 
 def provider_fields(kind: str, type_: str) -> List[Field]:

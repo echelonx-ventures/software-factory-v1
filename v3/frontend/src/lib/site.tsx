@@ -23,6 +23,8 @@ export interface Site {
   password_min_length: number;
   setup_required: boolean;
   legal_published: boolean;
+  /** Whether prices include tax; null while tax is turned off. */
+  tax: "included" | "added" | null;
   sign_in_providers: { id: string; name: string }[];
   plans: PublicPlan[];
 }

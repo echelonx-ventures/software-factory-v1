@@ -23,9 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import get_current_user
 from core.database import get_db_session
 from core.rbac import require_platform_admin, verify_org_access
-from core import subscriptions
+from core import invoicing, subscriptions
 from core.billing import get_monthly_usage
 from core.config_store import get_plan, plans
+from platform_config.tax import clean_details
 
 router = APIRouter(prefix="/billing", tags=["v1-billing"])
 
@@ -67,6 +68,16 @@ class CheckoutRequest(BaseModel):
     org_id: str
     plan: str
     provider_id: str
+
+
+class BillingDetails(BaseModel):
+    """Who invoices are addressed to."""
+
+    name: str
+    address: str
+    country: str
+    region: str = ""
+    tax_number: str = ""
 
 
 class PlanResponse(BaseModel):
@@ -144,6 +155,30 @@ async def billing_subscription_v1(
     """The organization's subscription, open checkout, payments, and ways to pay."""
     await verify_org_access(session, user["user_id"], org_id, minimum_role="admin")
     return await subscriptions.view(session, org_id)
+
+
+@router.put("/details")
+async def billing_details_v1(
+    req: BillingDetails,
+    session: AsyncSession = Depends(get_db_session),
+    user: dict = Depends(get_current_user),
+    org_id: str = Query(..., description="Organization ID"),
+) -> Dict[str, Any]:
+    """Save the name, address and tax number for invoices, which also decide the tax."""
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="admin")
+    await invoicing.save_details(session, uuid.UUID(org_id), clean_details(**req.model_dump()))
+    return await subscriptions.view(session, org_id)
+
+
+@router.get("/invoices/{invoice_id}")
+async def billing_invoice_v1(
+    invoice_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    user: dict = Depends(get_current_user),
+) -> Dict[str, Any]:
+    invoice = await invoicing.get_invoice(session, invoice_id)
+    await verify_org_access(session, user["user_id"], str(invoice.org_id), minimum_role="admin")
+    return invoicing.show(invoice)
 
 
 @router.post("/checkout")

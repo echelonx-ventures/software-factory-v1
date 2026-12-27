@@ -11,6 +11,7 @@ import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 import structlog
@@ -18,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import email_confirmation, invoicing
 from core.config_store import Provider, get_plan, load_providers, plans, setting
 from core.database import get_engine, get_session_context
 from platform_config import payments
@@ -29,7 +31,7 @@ RECONCILE_SECONDS = 300
 LIVE = ("active", "past_due")
 _COLUMNS = (
     "id, org_id, provider_id, plan, amount, currency, status, checkout_id, external_id, checkout_url, "
-    "period_end, cancel_at_period_end, superseded, created_by, created_at, synced_at"
+    "period_end, cancel_at_period_end, superseded, created_by, created_at, synced_at, tax"
 )
 
 
@@ -64,6 +66,7 @@ def reference(subscription_id: Any) -> str:
 
 async def start(session: AsyncSession, user_id: str, org_id: str, plan_code: str, provider_id: str) -> Any:
     """Begin paying for a plan. Returns the pending subscription."""
+    await email_confirmation.require(session, user_id)
     plan = next((p for p in plans() if p.code == plan_code and p.is_public and p.price_monthly > 0), None)
     if plan is None:
         raise HTTPException(status_code=400, detail="This plan cannot be bought")
@@ -76,13 +79,15 @@ async def start(session: AsyncSession, user_id: str, org_id: str, plan_code: str
 
     oid = uuid.UUID(org_id)
     await session.execute(text("SELECT 1 FROM organizations WHERE id = :oid FOR UPDATE"), {"oid": oid})
+    tax = await invoicing.quote(session, oid, plan)
+    amount = Decimal(tax["total"]) if tax else Decimal(str(plan.price_monthly))
     open_ = await _find(session, "org_id = :oid AND status <> 'ended' ORDER BY created_at DESC", oid=oid)
     for sub in open_:
         if sub.status in LIVE and sub.plan == plan.code and not sub.superseded and not sub.cancel_at_period_end:
             raise HTTPException(status_code=409, detail="You already pay for this plan")
         if (
             sub.status == "pending" and sub.plan == plan.code and str(sub.provider_id) == provider.id
-            and float(sub.amount) == plan.price_monthly and sub.currency == plan.currency
+            and sub.amount == amount and sub.tax == tax and sub.currency == plan.currency
             and sub.created_at > datetime.now(timezone.utc) - timedelta(hours=12)
         ):
             await session.commit()
@@ -94,22 +99,23 @@ async def start(session: AsyncSession, user_id: str, org_id: str, plan_code: str
     sub_id = uuid.uuid4()
     await session.execute(
         text(
-            "INSERT INTO subscriptions (id, org_id, provider_id, plan, amount, currency, created_by) "
-            "VALUES (:id, :oid, :pid, :plan, :amount, :currency, :uid)"
+            "INSERT INTO subscriptions (id, org_id, provider_id, plan, amount, currency, created_by, tax) "
+            "VALUES (:id, :oid, :pid, :plan, :amount, :currency, :uid, :tax)"
         ),
         {
             "id": sub_id, "oid": oid, "pid": uuid.UUID(provider.id), "plan": plan.code,
-            "amount": plan.price_monthly, "currency": plan.currency, "uid": uuid.UUID(user_id),
+            "amount": amount, "currency": plan.currency, "uid": uuid.UUID(user_id),
+            "tax": json.dumps(tax) if tax else None,
         },
     )
-    amount = (await session.execute(text("SELECT amount FROM subscriptions WHERE id = :id"), {"id": sub_id})).scalar_one()
 
     if provider.type == MANUAL:
         checkout = payments.Checkout(provider.config.get("payment_link"))
     else:
         try:
             checkout = await _client(provider).create_checkout(payments.Order(
-                reference=str(sub_id), plan_name=f"{setting('site_name')} {plan.name}", amount=amount,
+                reference=str(sub_id), plan_name=f"{setting('site_name')} {plan.name}" + (" (including tax)" if tax and tax["taxes"] else ""),
+                amount=amount,
                 currency=plan.currency, email=email, return_url=f"{setting('public_url')}/billing",
             ))
         except PaymentError as exc:
@@ -147,15 +153,18 @@ async def _apply(session: AsyncSession, subscription_id: Any, state: State) -> N
          "period_end": state.period_end, "cancel": state.cancel_at_period_end},
     )
     for p in state.payments:
-        await session.execute(
+        added = await session.execute(
             text(
                 "INSERT INTO payments (subscription_id, external_id, amount, currency, paid_at, receipt_url) "
                 "VALUES (:sid, :eid, :amount, :currency, :paid_at, :url) "
-                "ON CONFLICT (subscription_id, external_id) DO NOTHING"
+                "ON CONFLICT (subscription_id, external_id) DO NOTHING RETURNING id"
             ),
             {"sid": subscription_id, "eid": p.external_id, "amount": p.amount, "currency": p.currency,
              "paid_at": p.paid_at, "url": p.receipt_url},
         )
+        payment_id = added.scalar()
+        if payment_id:
+            await invoicing.issue(session, before, payment_id, p)
 
     was_live, is_live = before.status in LIVE, state.status in LIVE
     new_plan: Optional[str] = None
@@ -304,8 +313,8 @@ async def view(session: AsyncSession, org_id: str) -> Dict[str, Any]:
     open_ = await _find(session, "org_id = :oid AND status <> 'ended' AND NOT superseded ORDER BY created_at DESC", oid=oid)
     history = await session.execute(
         text(
-            "SELECT p.amount, p.currency, p.paid_at, p.receipt_url, s.plan FROM payments p "
-            "JOIN subscriptions s ON s.id = p.subscription_id WHERE s.org_id = :oid ORDER BY p.paid_at DESC LIMIT 100"
+            "SELECT p.amount, p.currency, p.paid_at, p.receipt_url, s.plan, i.id, i.number FROM payments p "
+            "JOIN subscriptions s ON s.id = p.subscription_id LEFT JOIN invoices i ON i.payment_id = p.id WHERE s.org_id = :oid ORDER BY p.paid_at DESC LIMIT 100"
         ),
         {"oid": oid},
     )
@@ -314,9 +323,11 @@ async def view(session: AsyncSession, org_id: str) -> Dict[str, Any]:
         "pending": next((show(s) for s in open_ if s.status == "pending"), None),
         "providers": [{"id": p.id, "name": p.name} for p in providers.values() if p.enabled],
         "payments": [
-            {"amount": float(r[0]), "currency": r[1], "paid_at": r[2].isoformat(), "receipt_url": r[3], "plan": r[4]}
+            {"amount": float(r[0]), "currency": r[1], "paid_at": r[2].isoformat(), "receipt_url": r[3], "plan": r[4],
+             "invoice": {"id": str(r[5]), "number": r[6]} if r[5] else None}
             for r in history.fetchall()
         ],
+        "tax": await invoicing.billing_view(session, oid),
     }
 
 

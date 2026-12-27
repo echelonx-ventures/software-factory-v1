@@ -324,6 +324,10 @@ async def execute_right_to_be_forgotten(
                     ),
                     {"oid": mem_org_id, "old_owner": user_id},
                 )
+                # Issued invoices stay: they are accounting records
+                await session.execute(
+                    text("DELETE FROM billing_details WHERE org_id = :oid"), {"oid": mem_org_id}
+                )
 
         # Remove membership
         await session.execute(
