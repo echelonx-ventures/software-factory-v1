@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from jose import JWTError, jwt
+import jwt
 from passlib.hash import argon2
 
 from auth.settings import ALGORITHM, SECRET_KEY
@@ -56,7 +56,7 @@ def _create_jwt(payload: dict, expires_delta: timedelta) -> str:
 
 
 def _decode_jwt(token: str) -> dict:
-    """Decode and validate a JWT. Raises JWTError on failure."""
+    """Decode and validate a JWT. Raises jwt.PyJWTError on failure."""
     return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
 
 
@@ -92,11 +92,11 @@ def verify_token(token: str, expected_type: str = "access") -> dict:
         optionally ``org_id``.
 
     Raises:
-        JWTError: If the token is invalid or expired.
+        jwt.PyJWTError: If the token is invalid or expired.
     """
     payload = _decode_jwt(token)
     if payload.get("type") != expected_type:
-        raise JWTError(f"Invalid token type: expected '{expected_type}'")
+        raise jwt.InvalidTokenError(f"Invalid token type: expected '{expected_type}'")
     # Map ``sub`` to ``user_id`` for convenience
     payload["user_id"] = payload.get("sub")
     return payload
@@ -151,11 +151,11 @@ def refresh_access_token(
         Tuple of (new_access_token, new_refresh_record_dict, new_raw_refresh_token).
 
     Raises:
-        JWTError: If the provided refresh token does not match the stored hash.
+        jwt.PyJWTError: If the provided refresh token does not match the stored hash.
     """
     provided_hash = hash_token(refresh_token)
     if provided_hash != old_record["token_hash"]:
-        raise JWTError("Refresh token hash mismatch — possible token reuse detected")
+        raise jwt.InvalidTokenError("Refresh token hash mismatch — possible token reuse detected")
 
     old_jti = old_record["jti"]
     user_id = old_record["user_id"]

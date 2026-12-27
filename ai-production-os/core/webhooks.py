@@ -293,30 +293,30 @@ async def _attempt_delivery(
         "X-Signature": f"sha256={signature}",
     }
 
-    import aiohttp
+    import httpx
 
     last_error: Optional[Exception] = None
 
     for attempt in range(1, WEBHOOK_MAX_RETRIES + 1):
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=WEBHOOK_TIMEOUT)) as session:
-                async with session.post(url, data=body, headers=headers) as resp:
-                    if 200 <= resp.status < 300:
-                        logger.info(
-                            "webhook_delivered",
-                            webhook_id=webhook_id,
-                            event=event_data["type"],
-                            attempt=attempt,
-                        )
-                        return
-                    else:
-                        last_error = Exception(f"HTTP {resp.status}")
-                        logger.warning(
-                            "webhook_response_error",
-                            webhook_id=webhook_id,
-                            status=resp.status,
-                            attempt=attempt,
-                        )
+            async with httpx.AsyncClient(timeout=WEBHOOK_TIMEOUT) as client:
+                resp = await client.post(url, content=body, headers=headers)
+                if resp.is_success:
+                    logger.info(
+                        "webhook_delivered",
+                        webhook_id=webhook_id,
+                        event=event_data["type"],
+                        attempt=attempt,
+                    )
+                    return
+                else:
+                    last_error = Exception(f"HTTP {resp.status_code}")
+                    logger.warning(
+                        "webhook_response_error",
+                        webhook_id=webhook_id,
+                        status=resp.status_code,
+                        attempt=attempt,
+                    )
         except Exception as exc:
             last_error = exc
             logger.warning(

@@ -1,5 +1,7 @@
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import os
 import sys
 from fastapi import FastAPI, Request
@@ -191,7 +193,18 @@ def custom_openapi_schema():
     return app.openapi_schema
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async with get_session_context() as session:
+        await reload(session)
+    tasks = [asyncio.create_task(keep_reloading()), asyncio.create_task(keep_reconciling())]
+    yield
+    for task in tasks:
+        task.cancel()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="AI Production OS API",
     version="1.0.0",
     description=API_DESCRIPTION,
@@ -202,16 +215,6 @@ app = FastAPI(
 )
 
 app.openapi = custom_openapi_schema
-
-
-@app.on_event("startup")
-async def load_configuration() -> None:
-    async with get_session_context() as session:
-        await reload(session)
-    app.state.background_tasks = [
-        asyncio.create_task(keep_reloading()), asyncio.create_task(keep_reconciling()),
-    ]
-
 
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter

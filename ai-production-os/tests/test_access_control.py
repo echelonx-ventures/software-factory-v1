@@ -1,7 +1,7 @@
 """
 Access control: what a stranger or a lower-ranked member must not be able to do.
 
-``test_every_route_requires_login`` inspects the app and always runs. The rest
+``test_every_route_requires_login`` calls the app directly and always runs. The rest
 attack a running API and need API_URL, for example:
 
     API_URL=http://localhost:8000 python3 -m pytest tests/test_access_control.py
@@ -9,8 +9,10 @@ attack a running API and need API_URL, for example:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
+import re
 import secrets
 import time
 import uuid
@@ -35,20 +37,26 @@ PUBLIC = {
 
 
 def test_every_route_requires_login():
+    """Calls each documented endpoint without signing in; none but PUBLIC may get past 401."""
+    os.environ["GATEWAY_ENABLED"] = "false"  # so that no request is turned away for another reason
     os.environ.setdefault("PII_ENCRYPTION_KEY", base64.b64encode(bytes(32)).decode())
-    from fastapi.routing import APIRoute
-
-    from auth import get_current_user
     from main import app
 
-    def requires_login(dependant):
-        return dependant.call is get_current_user or any(map(requires_login, dependant.dependencies))
+    async def call_all() -> dict[str, int]:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return {
+                f"{method.upper()} {path}": (
+                    await client.request(method, re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path), json={})
+                ).status_code
+                for path, operations in app.openapi()["paths"].items()
+                for method in operations
+                if path.removeprefix("/api/v1") not in PUBLIC
+            }
 
-    unprotected = {
-        route.path for route in app.routes
-        if isinstance(route, APIRoute) and not requires_login(route.dependant)
-    }
-    assert {path.removeprefix("/api/v1") for path in unprotected} <= PUBLIC
+    answers = asyncio.run(call_all())
+    assert len(answers) > 100  # the list of endpoints was really read
+    assert {route: status for route, status in answers.items() if status != 401} == {}
 
 
 class User:

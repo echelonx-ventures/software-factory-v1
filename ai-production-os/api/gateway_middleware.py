@@ -38,7 +38,7 @@ import uuid
 from typing import Any, Callable, Dict, Optional
 
 import structlog
-from jose import JWTError, jwt
+import jwt
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -138,7 +138,7 @@ def _caller_identity(request: Request, auth_header: str) -> str:
                 auth_header[7:], SECRET_KEY, algorithms=[ALGORITHM]
             )
             return f"user:{payload['sub']}"
-        except (JWTError, KeyError):
+        except (jwt.PyJWTError, KeyError):
             pass  # Invalid tokens are rejected downstream; count them by IP
     if TRUST_PROXY_HEADERS:
         forwarded = request.headers.get("x-forwarded-for", "")
