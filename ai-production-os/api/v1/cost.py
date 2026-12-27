@@ -9,14 +9,12 @@ Routes:
 - GET  /api/v1/cost/orgs/{id}/monthly  - total monthly cost for an org
 - GET  /api/v1/cost/modules            - cost breakdown by module
 - GET  /api/v1/cost/models             - cost breakdown by model
-- POST /api/v1/cost/estimate           - estimate project cost before build
 """
 
 from __future__ import annotations
 
-from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +27,6 @@ from core.cost_analytics import (
     get_org_monthly_cost,
     get_cost_by_module,
     get_cost_by_model,
-    estimate_project_cost,
 )
 
 router = APIRouter(prefix="/cost", tags=["v1-cost"])
@@ -38,20 +35,6 @@ router = APIRouter(prefix="/cost", tags=["v1-cost"])
 # ---------------------------------------------------------------------------
 # Request/Response models
 # ---------------------------------------------------------------------------
-
-
-class EstimateRequest(BaseModel):
-    """Request body for cost estimation."""
-
-    prompt: str = Field(..., max_length=10000, description="Project description for cost estimation")
-
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {"prompt": "Build a SaaS CRM with billing, dashboard, and email notifications"}
-            ]
-        }
-    }
 
 
 class ProjectCostResponse(BaseModel):
@@ -142,18 +125,3 @@ async def api_cost_by_model_v1(
     during the build process.
     """
     return await get_cost_by_model(session, user["user_id"])
-
-
-@router.post("/estimate")
-async def api_estimate_cost_v1(
-    req: EstimateRequest,
-    session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
-):
-    """
-    Estimate project cost before build.
-
-    Analyzes the project description prompt and provides a cost
-    estimate based on the expected modules, complexity, and model usage.
-    """
-    return await estimate_project_cost(req.prompt, session)

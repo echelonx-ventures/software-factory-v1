@@ -56,7 +56,7 @@ from api.gateway import (
     pagination_response,
     success_response,
 )
-from api.rate_limiter import check_rate_limit, resolve_tier
+from api.rate_limiter import check_rate_limit
 from api.circuit_breaker import CircuitOpenError, get_circuit_breaker
 from api.idempotency import (
     body_hash,

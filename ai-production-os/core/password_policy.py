@@ -10,10 +10,7 @@ Enforces enterprise-grade password requirements:
 - Account lockout after 5 failed attempts (15-minute lock)
 
 Environment variables:
-    PASSWORD_MIN_LENGTH    - Minimum length (default: 12)
     PASSWORD_MAX_AGE_DAYS  - Days until password expires (default: 90)
-    LOCKOUT_ATTEMPTS       - Failed attempts before lockout (default: 5)
-    LOCKOUT_DURATION_MIN   - Lock duration in minutes (default: 15)
     PASSWORD_HISTORY_COUNT - Number of previous passwords to remember (default: 5)
 """
 
@@ -30,13 +27,12 @@ import httpx
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config_store import setting
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-PASSWORD_MIN_LENGTH: int = int(os.environ.get("PASSWORD_MIN_LENGTH", "12"))
 PASSWORD_MAX_AGE_DAYS: int = int(os.environ.get("PASSWORD_MAX_AGE_DAYS", "90"))
-LOCKOUT_ATTEMPTS: int = int(os.environ.get("LOCKOUT_ATTEMPTS", "5"))
-LOCKOUT_DURATION_MIN: int = int(os.environ.get("LOCKOUT_DURATION_MIN", "15"))
 PASSWORD_HISTORY_COUNT: int = int(os.environ.get("PASSWORD_HISTORY_COUNT", "5"))
 
 # ---------------------------------------------------------------------------
@@ -76,8 +72,9 @@ def validate_password_strength(password: str) -> list[str]:
     violations: list[str] = []
 
     # Length check
-    if len(password) < PASSWORD_MIN_LENGTH:
-        violations.append(f"Password must be at least {PASSWORD_MIN_LENGTH} characters long")
+    min_length = setting("password_min_length")
+    if len(password) < min_length:
+        violations.append(f"Password must be at least {min_length} characters long")
 
     # Character class checks
     if not re.search(r"[A-Z]", password):
@@ -239,12 +236,12 @@ async def record_failed_login(db: AsyncSession, user_id: str) -> int:
         .execution_options(synchronize_session=False)
     )
     new_attempts = result.scalar_one()
-    if new_attempts >= LOCKOUT_ATTEMPTS:
+    if new_attempts >= setting("lockout_attempts"):
         await db.execute(
             update(User)
             .where(User.id == uuid.UUID(user_id))
             .values(
-                locked_until=datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_DURATION_MIN)
+                locked_until=datetime.now(timezone.utc) + timedelta(minutes=setting("lockout_minutes"))
             )
             .execution_options(synchronize_session=False)
         )

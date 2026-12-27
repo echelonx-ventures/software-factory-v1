@@ -83,7 +83,8 @@ services:
       RATE_LIMIT_REDIS_PASSWORD: ${REDIS_PASSWORD}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required (openssl rand -hex 32)}
       PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?PII_ENCRYPTION_KEY is required (openssl rand -base64 32)}
-      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      # Lets the first person who has it become the platform admin
+      SETUP_CODE: ${SETUP_CODE:?SETUP_CODE is required}
       # Browsers reach the API through the frontend, which sets X-Forwarded-For
       TRUST_PROXY_HEADERS: "true"
     ports:
@@ -145,9 +146,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       # Builds at the same time; one model server rarely gains from more
       WORKER_COUNT: ${WORKER_COUNT:-1}
-      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
-      BUILD_MODEL: ${BUILD_MODEL:-}
-      MODEL_TIMEOUT: ${MODEL_TIMEOUT:-900}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?PII_ENCRYPTION_KEY is required}
       SANDBOX_URL: http://sandbox:8080
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: json

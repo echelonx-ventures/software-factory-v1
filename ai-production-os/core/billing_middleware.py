@@ -25,6 +25,7 @@ from starlette.types import ASGIApp
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config_store import get_plan
 from core.database import get_session_factory
 
 logger = structlog.get_logger("billing")
@@ -96,14 +97,12 @@ class BillingMiddleware(BaseHTTPMiddleware):
                     {"oid": uuid.UUID(org_id)},
                 )
                 plan_row = plan_result.fetchone()
-                plan = plan_row[0].lower() if plan_row else "starter"
+                plan = plan_row[0].lower() if plan_row else get_plan(None).code
             except Exception:
-                plan = "starter"
+                plan = None
 
             # Quota limits
-            from core.billing import TIER_QUOTAS
-
-            tier_quota = TIER_QUOTAS.get(plan, TIER_QUOTAS["starter"])
+            tier_quota = get_plan(plan).quotas
             api_limit = tier_quota.get("api_requests")
 
             if api_limit is not None and api_count >= api_limit:

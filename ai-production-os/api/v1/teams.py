@@ -127,7 +127,6 @@ async def create_org_v1(
             "org_id": org_id,
             "name": req.name,
             "slug": req.slug,
-            "plan": "starter",
         }
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

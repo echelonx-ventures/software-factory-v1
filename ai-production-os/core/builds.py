@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.billing import check_quota, record_build
+from core.config_store import load_providers
 from core.webhooks import fire_event
 
 logger = structlog.get_logger("builds")
@@ -81,12 +82,15 @@ async def start_build(
         text("SELECT 1 FROM organizations WHERE id = :oid FOR UPDATE"),
         {"oid": uuid.UUID(org_id)},
     )
-    quota = await check_quota(session, org_id, resource="builds")
-    if not quota["allowed"]:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Build quota exceeded (used {quota['used']}/{quota['limit']} this month)",
-        )
+    for resource in ("builds", "tokens"):
+        quota = await check_quota(session, org_id, resource=resource)
+        if not quota["allowed"]:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Your plan's {resource} for this month are used up ({quota['used']} of {quota['limit']})",
+            )
+    if not await load_providers(session, "ai"):
+        raise HTTPException(status_code=503, detail="Builds are not available yet: no AI provider is set up")
 
     build_id = uuid.uuid4()
     claimed = (

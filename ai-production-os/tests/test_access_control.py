@@ -28,7 +28,8 @@ PUBLIC = {
     "/", "/health", "/metrics", "/docs", "/redoc", "/developers", "/openapi.json", "/api/version",
     "/auth/register", "/auth/login", "/auth/login/mfa", "/auth/refresh",
     "/auth/password/forgot", "/auth/password/reset",
-    "/auth/oauth/{provider}", "/auth/oauth/{provider}/callback",
+    "/auth/oauth/{provider_id}/start", "/auth/oauth/{provider_id}/finish", "/site",
+    "/payments/webhook/{provider_id}",
     "/auth/saml/metadata", "/auth/saml/acs",
 }
 
@@ -93,7 +94,8 @@ def test_stranger_is_kept_out_of_everything(owner, stranger):
         ("POST", f"/api/v1/teams/projects/{project}/share", {"user_id": stranger.id, "permission": "owner"}),
         ("DELETE", f"/api/v1/teams/projects/{project}/share/{owner.id}", None),
         *[("GET", f"/api/v1/billing/{page}?org_id={org}", None)
-          for page in ("usage", "invoices", f"invoices/{uuid.uuid4()}", "payments", "plan", "plans")],
+          for page in ("usage", "subscription", "plan", "plans")],
+        ("POST", "/api/v1/billing/checkout", {"org_id": org, "plan": "pro", "provider_id": "x"}),
         ("POST", f"/api/v1/billing/plan?org_id={org}", {"plan": "enterprise"}),
         ("GET", f"/api/v1/audit/logs?org_id={org}", None),
         ("GET", f"/api/v1/audit/users/{owner.id}/actions", None),
@@ -122,9 +124,17 @@ def test_stranger_is_kept_out_of_everything(owner, stranger):
 def test_operator_routes_are_closed_to_customers(owner):
     attempts = [
         ("GET", "/admin/cache/stats"), ("GET", "/admin/cache/keys"), ("POST", "/admin/cache/clear"),
-        ("GET", "/dashboard/metrics"), ("GET", "/api/v1/dashboard/metrics"), ("GET", "/queue"),
+        ("GET", "/dashboard/metrics"), ("GET", "/api/v1/dashboard/metrics"),
+        *[("GET", f"/api/v1/admin/{page}")
+          for page in ("catalog", "providers", "settings", "plans", "organizations", "manual-payments")],
+        ("POST", f"/api/v1/admin/manual-payments/{uuid.uuid4()}/record"),
+        ("PUT", "/api/v1/admin/settings"), ("PUT", "/api/v1/admin/plans"), ("POST", "/api/v1/admin/providers"),
+        ("PUT", "/api/v1/admin/providers/order"), ("POST", "/api/v1/admin/providers/models"),
+        *[(m, f"/api/v1/admin/providers/{uuid.uuid4()}{p}")
+          for m, p in (("PUT", ""), ("DELETE", ""), ("POST", "/test"))],
     ]
     assert {owner.status(m, p) for m, p in attempts} == {403}
+    assert owner.status("POST", "/api/v1/admin/setup", json={"code": "", "public_url": "https://x.io"}) == 403
     # Not even an owner can upgrade without paying
     assert owner.status("POST", f"/api/v1/billing/plan?org_id={owner.org}", json={"plan": "pro"}) == 403
 
@@ -223,8 +233,8 @@ def test_forged_sign_ins(stranger):
         "POST", "/auth/saml/acs", data={"SAMLResponse": "x"},
         headers={"X-SAML-IdP-Cert": "attacker", "X-SAML-Entity-ID": "attacker"},
     ) == 501
-    for path in ("?code=x", "?code=x&state=guess"):
-        assert stranger.status("GET", f"/auth/oauth/google/callback{path}") == 400
+    finish = {"code": "x", "redirect_uri": "https://x.io", "verifier": "x"}
+    assert stranger.status("POST", f"/auth/oauth/{uuid.uuid4()}/finish", json=finish) == 404
 
 
 @live

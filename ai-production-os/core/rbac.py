@@ -21,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
-from core.billing import check_quota
 
 logger = structlog.get_logger("rbac")
 
@@ -72,6 +71,11 @@ async def get_user_org_role(
     return row[0] if row else None
 
 
+async def platform_admin_exists(session: AsyncSession) -> bool:
+    result = await session.execute(text("SELECT 1 FROM users WHERE role = 'platform_admin' LIMIT 1"))
+    return result.first() is not None
+
+
 async def require_platform_admin(
     user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
@@ -79,8 +83,8 @@ async def require_platform_admin(
     """
     FastAPI dependency for operator-only routes.
 
-    The role is granted directly in the database and read on every request:
-    UPDATE users SET role = 'platform_admin' WHERE email = '...';
+    The first admin is made on the website's setup page. The role is read from
+    the database on every request.
     """
     role = (
         await session.execute(
@@ -137,9 +141,7 @@ async def can_create_project(
     """
     Check whether *user_id* can create a project in *org_id*.
 
-    Requirements:
-    1. User is a member of the organization (role != None).
-    2. Organization is not over its build quota (unless enterprise).
+    Any member except a viewer can. Quotas apply to builds, not to projects.
 
     Returns
     -------
@@ -152,11 +154,6 @@ async def can_create_project(
 
     # Viewers cannot create projects
     if not _meets_minimum(role, "member"):
-        return False
-
-    # Check build quota
-    quota = await check_quota(session, org_id, resource="builds")
-    if not quota["allowed"]:
         return False
 
     return True

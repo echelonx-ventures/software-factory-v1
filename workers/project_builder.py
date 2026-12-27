@@ -44,7 +44,9 @@ import psycopg2
 import psycopg2.extras
 import structlog
 
-from workers.llm import LLMError, OllamaClient
+from platform_config.ai import AIClient, FailoverAI, LLMError, create_client
+from platform_config.catalog import SETTING_DEFAULTS
+from platform_config.crypto import decrypt_pii
 
 logger = structlog.get_logger("worker.builder")
 
@@ -52,13 +54,11 @@ logger = structlog.get_logger("worker.builder")
 STEPS = ("planning", "database", "backend", "frontend", "qa", "release")
 
 OUTPUTS_DIR = Path(os.getenv("OUTPUTS_DIR", "/tmp/ai-os-outputs"))
-MAX_REPAIR_ROUNDS = int(os.getenv("MAX_REPAIR_ROUNDS", "3"))
 HEARTBEAT_SECONDS = 15
 # Without a sandbox (local development only) generated apps are not test-run
 SANDBOX_URL = os.getenv("SANDBOX_URL", "").rstrip("/")
 SANDBOX_WAIT_SECONDS = 180
 STALE_BUILD_SECONDS = int(os.getenv("STALE_BUILD_SECONDS", "180"))
-USD_PER_TOKEN = 0.00001  # same rate as core/billing.py record_build
 
 GENERATED_FILES = ("schema.sql", "main.py", "static/index.html")
 ALLOWED_IMPORTS = {"fastapi", "pydantic", "starlette"}
@@ -162,8 +162,39 @@ def _spec_prompt(name: str, request: str) -> str:
         "Plan the application as JSON. Keep it to the core of what was asked, at most 5 "
         "entities and 20 endpoints. All endpoint paths start with /api/. In not_included, list "
         "anything the customer asked for that this stack cannot really provide (for example "
-        "live payments, sending email, or native mobile apps); use an empty list if nothing."
+        "live payments, sending email, or native mobile apps); use an empty list if nothing.\n\n"
+        f"Reply with one JSON object matching this JSON Schema, and nothing else:\n{json.dumps(SPEC_SCHEMA)}"
     )
+
+
+def parse_spec(reply: str) -> Dict[str, Any]:
+    """Read the plan. Not every AI service can enforce the schema, so check it here."""
+    start, end = reply.find("{"), reply.rfind("}")
+    if start == -1 or end < start:
+        raise ValueError("there was no JSON object")
+    spec = json.loads(reply[start:end + 1])
+    problem = _schema_problem(spec, SPEC_SCHEMA, "the plan")
+    if problem:
+        raise ValueError(problem)
+    return spec
+
+
+def _schema_problem(value: Any, schema: Dict[str, Any], where: str) -> Optional[str]:
+    """First mismatch with the parts of JSON Schema that SPEC_SCHEMA uses."""
+    if not isinstance(value, {"object": dict, "array": list, "string": str}[schema["type"]]):
+        return f"{where} must be of type {schema['type']}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{where} must be one of {', '.join(schema['enum'])}"
+    if schema["type"] == "array":
+        children = [(item, schema["items"], f"{where}[{i}]") for i, item in enumerate(value)]
+    elif schema["type"] == "object":
+        missing = [k for k in schema["required"] if k not in value]
+        if missing:
+            return f"{where} lacks {', '.join(missing)}"
+        children = [(value[k], sub, f"{where}.{k}") for k, sub in schema["properties"].items() if k in value]
+    else:
+        children = []
+    return next(filter(None, (_schema_problem(*child) for child in children)), None)
 
 
 def _file_prompt(path: str, name: str, request: str, files: Dict[str, str]) -> str:
@@ -581,13 +612,13 @@ class BuildStore:
                 (status, model, psycopg2.extras.Json(info), self.project_id, step),
             )
 
-    def model_run(self, step: str, model: str, prompt_tokens: int, completion_tokens: int, ms: int) -> None:
+    def model_run(self, step: str, model: str, prompt_tokens: int, completion_tokens: int, cost: float, ms: int) -> None:
         with self._tx() as cur:
             cur.execute(
                 "INSERT INTO agent_runs (project_id, module_key, model_name, prompt_tokens, "
                 "completion_tokens, cost_estimate, runtime_ms) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                 (self.project_id, step, model, prompt_tokens, completion_tokens,
-                 (prompt_tokens + completion_tokens) * USD_PER_TOKEN, ms),
+                 cost, ms),
             )
 
     def qa_report(self, checks: List[Check]) -> None:
@@ -607,7 +638,7 @@ class BuildStore:
                 ),
             )
 
-    def finish(self, artifacts: List[Dict[str, Any]], tokens: int, ms: int, event_id: Optional[str]) -> None:
+    def finish(self, artifacts: List[Dict[str, Any]], tokens: int, cost: float, ms: int, event_id: Optional[str]) -> None:
         with self._tx() as cur:
             cur.execute("DELETE FROM artifacts WHERE project_id = %s", (self.project_id,))
             psycopg2.extras.execute_batch(
@@ -624,7 +655,7 @@ class BuildStore:
             if event_id:
                 cur.execute(
                     "UPDATE billing_events SET amount = ROUND(%s, 2), meta = meta || %s WHERE id = %s",
-                    (tokens * USD_PER_TOKEN,
+                    (cost,
                      psycopg2.extras.Json({"token_cost": tokens, "build_duration_ms": ms}), event_id),
                 )
             cur.execute(
@@ -641,6 +672,40 @@ class BuildStore:
 
 def connect() -> Any:
     return psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=5)
+
+
+def load_ai() -> FailoverAI:
+    """The AI providers enabled in the admin panel, in order of preference."""
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT type, name, config, secrets FROM providers "
+                "WHERE kind = 'ai' AND enabled ORDER BY position, created_at"
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        raise LLMError("No AI provider is set up")
+    clients = [
+        create_client(type_, name, config, json.loads(decrypt_pii(secrets))) for type_, name, config, secrets in rows
+    ]
+
+    def failed(client: AIClient, error: LLMError) -> None:
+        logger.error("ai_provider_failed", provider=client.name, model=client.model, error=str(error))
+
+    return FailoverAI(clients, on_failure=failed)
+
+
+def load_settings() -> Dict[str, Any]:
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT key, value FROM platform_settings")
+            return {**SETTING_DEFAULTS, **{k: v for k, v in cur.fetchall() if v is not None}}
+    finally:
+        conn.close()
 
 
 def _mark_failed(cur: Any, project_id: str, message: str) -> None:
@@ -712,18 +777,25 @@ def _heartbeat(store: BuildStore) -> Iterator[None]:
 
 
 class ProjectBuild:
-    def __init__(self, job: Dict[str, Any], llm: OllamaClient, store: BuildStore) -> None:
+    def __init__(self, job: Dict[str, Any], llm: FailoverAI, store: BuildStore, settings: Dict[str, Any]) -> None:
         self.job = job
         self.llm = llm
         self.store = store
+        self.max_repair_rounds: int = settings["max_repair_rounds"]
+        self.system = SYSTEM
+        if settings["build_instructions"]:
+            self.system += f"\n\nThe operator of this service also asks for:\n{settings['build_instructions']}"
         self.files: Dict[str, str] = {}
         self.tokens = 0
+        self.cost = 0.0
 
     def _ask(self, step: str, prompt: str, schema: Optional[Dict[str, Any]] = None) -> str:
-        reply = self.llm.chat(SYSTEM, prompt, schema=schema)
+        reply = self.llm.chat(self.system, prompt, schema=schema)
         self.tokens += reply.prompt_tokens + reply.completion_tokens
+        self.cost += reply.cost
         self.store.model_run(
-            step, self.llm.model, reply.prompt_tokens, reply.completion_tokens, reply.duration_ms
+            step, self.llm.model, reply.prompt_tokens, reply.completion_tokens,
+            reply.cost, reply.duration_ms,
         )
         return reply.text
 
@@ -736,7 +808,15 @@ class ProjectBuild:
 
     def _plan(self, name: str, request: str) -> None:
         with self._step("planning"):
-            spec = json.loads(self._ask("planning", _spec_prompt(name, request), SPEC_SCHEMA))
+            prompt = _spec_prompt(name, request)
+            for attempt in (1, 2):
+                try:
+                    spec = parse_spec(self._ask("planning", prompt, SPEC_SCHEMA))
+                    break
+                except ValueError as exc:
+                    if attempt == 2:
+                        raise LLMError(f"The model could not produce a valid plan: {exc}") from exc
+                    prompt += f"\n\nYour previous reply was not usable: {exc}. Reply with the JSON object only."
             if not spec["entities"] or not spec["endpoints"]:
                 raise BuildError(
                     "The request was too vague to plan an application. "
@@ -746,14 +826,14 @@ class ProjectBuild:
 
     def _verify(self, name: str, request: str) -> None:
         with self._step("qa"):
-            for round_number in range(MAX_REPAIR_ROUNDS + 1):
+            for round_number in range(self.max_repair_rounds + 1):
                 checks = run_checks(self.files)
                 failed = [c for c in checks if not c.passed]
                 logger.info(
                     "build_checks", project_id=self.store.project_id, round=round_number,
                     failed=[(c.name, c.errors) for c in failed],
                 )
-                if not failed or round_number == MAX_REPAIR_ROUNDS:
+                if not failed or round_number == self.max_repair_rounds:
                     break
                 # Fix one file per round, in dependency order: repairing the
                 # backend can change what is wrong with the frontend.
@@ -803,7 +883,7 @@ class ProjectBuild:
             try:
                 artifacts = self._write()
                 self.store.finish(
-                    artifacts, self.tokens, int((time.monotonic() - started) * 1000),
+                    artifacts, self.tokens, self.cost, int((time.monotonic() - started) * 1000),
                     self.job.get("billing_event_id"),
                 )
             except BaseException:
@@ -815,13 +895,13 @@ class ProjectBuild:
                 shutil.rmtree(old, ignore_errors=True)
 
 
-def run_project_build(job: Dict[str, Any], llm: Optional[OllamaClient] = None) -> str:
+def run_project_build(job: Dict[str, Any]) -> str:
     """Run one build job. Returns 'done', 'failed' or 'superseded'."""
     log = logger.bind(project_id=job["project_id"], build_id=job["id"])
     store = BuildStore(job["project_id"], job["id"])
     try:
         try:
-            ProjectBuild(job, llm or OllamaClient(), store).run()
+            ProjectBuild(job, load_ai(), store, load_settings()).run()
             log.info("build_done")
             return "done"
         except BuildSuperseded:

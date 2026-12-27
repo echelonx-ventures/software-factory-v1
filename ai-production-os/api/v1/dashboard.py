@@ -25,7 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
-from core.billing import get_monthly_usage, TIER_QUOTAS, TIER_COSTS
+from core.billing import get_monthly_usage
+from core.config_store import get_plan
 from core.rbac import get_default_org_id, verify_org_access, require_platform_admin
 
 logger = structlog.get_logger("dashboard_api_v1")
@@ -147,8 +148,8 @@ async def dashboard_overview_v1(
 
     usage = await get_monthly_usage(session, org_id)
 
-    plan = usage.get("plan", "starter")
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = usage["plan"]
+    subscription = get_plan(plan).price_monthly
     total_cost = subscription + usage.get("cost_usd", 0.0)
 
     projects_result = await session.execute(
@@ -258,8 +259,8 @@ async def dashboard_cost_v1(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
+    subscription = get_plan(plan).price_monthly
 
     by_project_result = await session.execute(
         text(
@@ -332,9 +333,9 @@ async def dashboard_quota_v1(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
 
-    tier = TIER_QUOTAS.get(plan, TIER_QUOTAS["starter"])
+    tier = get_plan(plan).quotas
 
     billing_module = __import__("core.billing", fromlist=["check_quota"])
 

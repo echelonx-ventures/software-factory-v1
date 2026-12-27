@@ -4,10 +4,13 @@ Shared pytest fixtures for workers module tests.
 
 from __future__ import annotations
 
-import asyncio
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ai-production-os"))
 
 
 class MockRedis:

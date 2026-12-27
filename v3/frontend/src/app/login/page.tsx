@@ -6,7 +6,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { errorMessage, login, verifyMfa } from "@/lib/api";
 import { Loader2, Eye, EyeOff } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import SignInProviders from "@/components/SignInProviders";
+import { takeFlash } from "@/lib/flash";
+import { useSite } from "@/lib/site";
 
 const loginSchema = z.object({
   email: z.string().email("Invalid email address"),
@@ -22,6 +25,7 @@ function continueToApp() {
 }
 
 export default function LoginPage() {
+  const { site_name, signup_enabled } = useSite();
   const [pendingToken, setPendingToken] = useState("");
   const [mfaCode, setMfaCode] = useState("");
   const [error, setError] = useState("");
@@ -35,6 +39,18 @@ export default function LoginPage() {
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
   });
+
+  useEffect(() => {
+    // Back from an external sign-in: either it failed, or a code is still needed.
+    // Deferred, because the browser-only state must not differ from the server's render.
+    const token = window.location.hash.match(/^#mfa=(.+)$/)?.[1];
+    if (token) window.history.replaceState(null, "", window.location.pathname);
+    const message = takeFlash();
+    queueMicrotask(() => {
+      if (token) setPendingToken(token);
+      if (message) setError(message);
+    });
+  }, []);
 
   const onSubmit = async (data: LoginFormData) => {
     setError("");
@@ -71,8 +87,7 @@ export default function LoginPage() {
       <div className="w-full max-w-md space-y-8">
         <div className="text-center">
           <Link href="/" className="inline-flex items-center gap-2 text-lg font-bold mb-6">
-            <span className="text-sky-400">SF</span>
-            <span>Software Factory</span>
+            <span>{site_name}</span>
           </Link>
           <h1 className="text-2xl font-bold text-white">Welcome back</h1>
           <p className="text-zinc-400 mt-2">Sign in to your account</p>
@@ -176,18 +191,22 @@ export default function LoginPage() {
         </form>
         )}
 
+        {!pendingToken && <SignInProviders />}
+
         <p className="text-center text-sm">
           <Link href="/forgot-password" className="text-sky-400 hover:text-sky-300">
             Forgot your password?
           </Link>
         </p>
 
+        {signup_enabled && (
         <p className="text-center text-sm text-zinc-500">
           Don&apos;t have an account?{" "}
           <Link href="/signup" className="text-sky-400 hover:text-sky-300">
             Sign up
           </Link>
         </p>
+        )}
       </div>
     </div>
   );

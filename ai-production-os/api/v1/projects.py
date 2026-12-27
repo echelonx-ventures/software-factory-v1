@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
+from core.config_store import get_plan
 from core.database import get_db_session
 from core.builds import BUILD_STEPS, build_zip, get_build_status as load_build_status, start_build
 from core.rbac import (
@@ -181,7 +182,7 @@ class CostResponse(BaseModel):
     subscription_cost: float = 0.0
     usage_cost: float = 0.0
     total_cost: float = 0.0
-    plan: str = "starter"
+    plan: str
     breakdown: Optional[Dict[str, Any]] = None
 
 
@@ -317,7 +318,7 @@ async def create_project_v1(
     if not await can_create_project(session, user_id, payload.org_id):
         raise HTTPException(
             status_code=403,
-            detail="Cannot create project: insufficient permissions or quota exceeded",
+            detail="You cannot create projects in this organization",
         )
 
     pid = str(uuid.uuid4())
@@ -653,7 +654,7 @@ async def get_project_cost_v1(
         {"oid": uuid.UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
 
     cost_result = await session.execute(
         text(
@@ -664,8 +665,7 @@ async def get_project_cost_v1(
     )
     usage_cost = float(cost_result.scalar()) or 0.0
 
-    from core.billing import TIER_COSTS
-    subscription_cost = TIER_COSTS.get(plan, 0.0)
+    subscription_cost = get_plan(plan).price_monthly
 
     return CostResponse(
         project_id=project_id,

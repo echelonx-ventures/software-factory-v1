@@ -1,56 +1,32 @@
-"""
-Email to customers, over SMTP.
-
-Environment variables:
-    MAIL_HOST, MAIL_PORT (default 587), MAIL_USERNAME, MAIL_PASSWORD
-    MAIL_FROM   Sender address
-    PUBLIC_URL  Address of the website, used for links in emails
-"""
+"""Email to customers, through the providers configured in the admin panel."""
 
 from __future__ import annotations
 
-import os
-import smtplib
-import ssl
-from email.message import EmailMessage
+import asyncio
 
 import structlog
 
+from core.config_store import load_providers, setting
+from core.database import get_session_context
+from platform_config import mail
+
 logger = structlog.get_logger("mailer")
 
-MAIL_HOST = os.getenv("MAIL_HOST", "")
-MAIL_PORT = int(os.getenv("MAIL_PORT") or "587")
-MAIL_USERNAME = os.getenv("MAIL_USERNAME", "")
-MAIL_PASSWORD = os.getenv("MAIL_PASSWORD", "")
-MAIL_FROM = os.getenv("MAIL_FROM", "")
-PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
+
+async def is_configured(session) -> bool:
+    return bool(setting("public_url") and await load_providers(session, "email"))
 
 
-def is_configured() -> bool:
-    return bool(MAIL_HOST and MAIL_FROM and PUBLIC_URL)
-
-
-def send(to: str, subject: str, body: str) -> None:
+async def send(to: str, subject: str, body: str) -> None:
     """Send a plain-text email. Failures are logged, not raised (runs in the background)."""
-    message = EmailMessage()
-    message["From"] = MAIL_FROM
-    message["To"] = to
-    message["Subject"] = subject
-    message.set_content(body)
-    context = ssl.create_default_context()
-    try:
-        if MAIL_PORT == 465:
-            server = smtplib.SMTP_SSL(MAIL_HOST, MAIL_PORT, timeout=15, context=context)
-        else:
-            server = smtplib.SMTP(MAIL_HOST, MAIL_PORT, timeout=15)
-        with server:
-            if MAIL_PORT != 465 and (server.ehlo() and server.has_extn("starttls")):
-                server.starttls(context=context)
-                server.ehlo()
-            elif MAIL_PORT != 465 and MAIL_USERNAME:
-                raise smtplib.SMTPException("Refusing to send the password without TLS")
-            if MAIL_USERNAME:
-                server.login(MAIL_USERNAME, MAIL_PASSWORD)
-            server.send_message(message)
-    except (OSError, smtplib.SMTPException) as exc:
-        logger.error("email_failed", subject=subject, error=str(exc))
+    async with get_session_context() as session:
+        providers = await load_providers(session, "email")
+    for provider in providers:
+        try:
+            await asyncio.to_thread(
+                mail.send, provider.config, provider.secrets,
+                sender_name=setting("site_name"), to=to, subject=subject, body=body,
+            )
+            return
+        except mail.MailError as exc:
+            logger.error("email_failed", provider=provider.name, subject=subject, error=str(exc))

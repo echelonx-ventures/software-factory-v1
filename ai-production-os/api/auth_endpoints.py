@@ -14,8 +14,8 @@ Routes:
     POST /auth/password/change
     POST /auth/password/forgot
     POST /auth/password/reset
-    GET  /auth/oauth/{provider}
-    GET  /auth/oauth/{provider}/callback
+    POST /auth/oauth/{provider_id}/start
+    POST /auth/oauth/{provider_id}/finish
     GET  /auth/saml/metadata
     POST /auth/saml/acs
     POST /auth/mfa/setup
@@ -34,9 +34,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
 import structlog
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +51,7 @@ from core.models import (
     PasswordHistory,
 )
 from core import mailer
+from platform_config import signin
 from core.auth_core import (
     hash_token,
     hash_password,
@@ -80,8 +80,8 @@ from core.password_policy import (
     reset_failed_logins,
     PasswordPolicyError,
 )
-from core.oauth import get_auth_url as oauth_get_auth_url, callback as oauth_callback, OAuthError
-from core.rbac import get_default_org_id
+from core.config_store import Provider, get_plan, load_providers, setting
+from core.rbac import get_default_org_id, platform_admin_exists
 from core.sessions import (
     create_session as create_session_record,
     list_user_sessions,
@@ -227,6 +227,15 @@ async def _end_all_sessions(db: AsyncSession, user_id: str) -> None:
     await revoke_all_sessions_record(db, user_id)
 
 
+async def _check_signup_allowed(db: AsyncSession) -> None:
+    # Before setup is complete, the future admin still needs an account
+    if not setting("signup_enabled") and await platform_admin_exists(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="New accounts are not being accepted at the moment",
+        )
+
+
 async def _create_workspace(
     db: AsyncSession, user: User, org_name: Optional[str] = None, org_slug: Optional[str] = None
 ) -> str:
@@ -237,7 +246,7 @@ async def _create_workspace(
         (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "workspace")
         + "-" + secrets.token_hex(3)
     )
-    org = Organization(name=name, slug=slug, plan="starter", owner_id=str(user.id))
+    org = Organization(name=name, slug=slug, plan=get_plan(None).code, owner_id=str(user.id))
     db.add(org)
     try:
         await db.flush()
@@ -269,6 +278,8 @@ async def register(
     Also creates the organization (named ``org_name``, or a personal
     workspace) that will own the user's projects.
     """
+    await _check_signup_allowed(db)
+
     # Validate password strength
     violations = validate_password_strength(req.password)
     if violations:
@@ -557,6 +568,25 @@ async def login_mfa(
 # Current user
 # ---------------------------------------------------------------------------
 
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=200)
+
+
+@router.patch("/me")
+async def update_me(
+    req: ProfileUpdate,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Change the signed-in user's name."""
+    record = await db.get(User, uuid.UUID(user["user_id"]))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    record.full_name = req.full_name.strip()
+    await db.commit()
+    return {"full_name": record.full_name}
+
+
 @router.get("/me")
 async def me(
     user: dict = Depends(get_current_user),
@@ -572,6 +602,7 @@ async def me(
         "full_name": record.full_name,
         "org_id": await get_default_org_id(db, str(record.id)),
         "mfa_enabled": record.mfa_enabled,
+        "is_platform_admin": record.role == "platform_admin",
     }
 
 
@@ -818,8 +849,8 @@ async def forgot_password(
 
     Answers the same way whether or not the account exists.
     """
-    if not mailer.is_configured():
-        logger.error("password_reset_unavailable", reason="MAIL_HOST, MAIL_FROM or PUBLIC_URL not set")
+    if not await mailer.is_configured(db):
+        logger.error("password_reset_unavailable", reason="no email provider or website address is set up")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Password reset is not available right now. Please contact support.",
@@ -848,10 +879,10 @@ async def forgot_password(
         background.add_task(
             mailer.send,
             req.email.lower(),
-            "Reset your Software Factory password",
+            f"Reset your {setting('site_name')} password",
             "Someone asked to reset the password for this account.\n\n"
             f"To choose a new password, open this link within an hour:\n"
-            f"{mailer.PUBLIC_URL}/reset-password#{token}\n\n"
+            f"{setting('public_url')}/reset-password#{token}\n\n"
             "If it wasn't you, ignore this email; your password stays the same.\n",
         )
     await db.commit()
@@ -922,72 +953,68 @@ async def reset_password(
 # OAuth
 # ---------------------------------------------------------------------------
 
-OAUTH_STATE_COOKIE = "oauth_state"
+class SignInStart(BaseModel):
+    redirect_uri: str
+    state: str
+    verifier: str
 
 
-@router.get("/oauth/{provider}")
-async def oauth_initiate(provider: str, request: Request):
+class SignInFinish(BaseModel):
+    code: str
+    redirect_uri: str
+    verifier: str
+
+
+async def _signin_provider(db: AsyncSession, provider_id: str) -> Provider:
+    for provider in await load_providers(db, "signin"):
+        if provider.id == provider_id:
+            return provider
+    raise HTTPException(status_code=404, detail="This sign-in option is no longer available")
+
+
+@router.post("/oauth/{provider_id}/start")
+async def oauth_start(provider_id: str, req: SignInStart, db: AsyncSession = Depends(get_db_session)):
     """
-    Initiate an OAuth2 flow with the specified provider.
+    Get the address to send the visitor to.
 
-    Redirects the user to the provider's authorization page.
+    The website keeps ``state`` and ``verifier`` in the visitor's browser and
+    checks ``state`` when they come back, so nobody can be signed in to someone
+    else's account through a prepared link.
     """
-    state = secrets.token_urlsafe(32)
+    provider = await _signin_provider(db, provider_id)
     try:
-        response = RedirectResponse(url=oauth_get_auth_url(provider, state=state))
-    except OAuthError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+        url = await signin.authorize_url(
+            provider.type, provider.config, req.redirect_uri, req.state, req.verifier
         )
-    # Ties the callback to this browser, so nobody can be signed in to an
-    # attacker's account by following a prepared callback link
-    response.set_cookie(
-        OAUTH_STATE_COOKIE, f"{provider.lower()}:{state}", max_age=600, httponly=True, samesite="lax",
-        secure=request.url.hostname not in ("localhost", "127.0.0.1"), path="/",
-    )
-    return response
+    except signin.SignInError as exc:
+        logger.error("oauth_failed", provider=provider.name, error=str(exc))
+        raise HTTPException(status_code=502, detail=f"{provider.name} is not available right now") from exc
+    return {"url": url}
 
 
-@router.get("/oauth/{provider}/callback")
-async def oauth_callback_route(
-    provider: str,
-    code: str,
-    request: Request,
-    response: Response,
-    state: str = "",
-    db: AsyncSession = Depends(get_db_session),
+@router.post("/oauth/{provider_id}/finish")
+async def oauth_finish(
+    provider_id: str, req: SignInFinish, request: Request, db: AsyncSession = Depends(get_db_session)
 ):
-    """
-    Handle OAuth2 callback from provider.
-
-    Exchanges the authorization code for tokens, creates or links the user
-    account, and issues JWT tokens.
-    """
-    provider = provider.lower()
-    expected = request.cookies.get(OAUTH_STATE_COOKIE, "")
-    if not state or not secrets.compare_digest(expected.encode(), f"{provider}:{state}".encode()):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This sign-in link is invalid or has expired. Please try again.",
-        )
-    response.delete_cookie(OAUTH_STATE_COOKIE, path="/")
-
+    """Complete a sign-in with the code the provider sent back."""
+    provider = await _signin_provider(db, provider_id)
     try:
-        user_info = await oauth_callback(provider, code)
-    except OAuthError as exc:
-        logger.warning("oauth_failed", provider=provider, error=str(exc))
+        identity = await signin.fetch_identity(
+            provider.type, provider.config, provider.secrets, req.code, req.redirect_uri, req.verifier
+        )
+    except signin.SignInError as exc:
+        logger.error("oauth_failed", provider=provider.name, error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Sign-in with this provider failed. Please try again.",
-        )
+            detail=f"Sign-in with {provider.name} failed. Please try again.",
+        ) from exc
 
     # The provider's user id identifies a returning user; emails can change hands
     account = (
         await db.execute(
             select(OAuthAccount).where(
-                OAuthAccount.provider == provider,
-                OAuthAccount.provider_user_id == user_info["provider_user_id"],
+                OAuthAccount.provider == provider.id,
+                OAuthAccount.provider_user_id == identity["id"],
             )
         )
     ).scalar_one_or_none()
@@ -995,7 +1022,7 @@ async def oauth_callback_route(
     if account:
         user = await db.get(User, account.user_id)
     else:
-        user = await _link_oauth_account(db, provider, user_info)
+        user = await _link_oauth_account(db, provider.id, identity)
 
     if user.mfa_enabled:
         pending_token = create_pending_token(str(user.id))
@@ -1011,9 +1038,9 @@ async def oauth_callback_route(
     return body
 
 
-async def _link_oauth_account(db: AsyncSession, provider: str, user_info: dict) -> User:
+async def _link_oauth_account(db: AsyncSession, provider: str, identity: dict) -> User:
     """Attach a first-time provider login to the user with its verified email."""
-    email = (user_info.get("email") or "").lower()
+    email = (identity.get("email") or "").lower()
     if not email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1023,8 +1050,9 @@ async def _link_oauth_account(db: AsyncSession, provider: str, user_info: dict) 
     now = datetime.now(timezone.utc)
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None:
+        await _check_signup_allowed(db)
         user = User(
-            email=email, full_name=user_info.get("name"), password_changed_at=now, email_verified_at=now
+            email=email, full_name=identity.get("name"), password_changed_at=now, email_verified_at=now
         )
         db.add(user)
         await db.flush()
@@ -1042,7 +1070,7 @@ async def _link_oauth_account(db: AsyncSession, provider: str, user_info: dict) 
         OAuthAccount(
             user_id=str(user.id),
             provider=provider,
-            provider_user_id=user_info["provider_user_id"],
+            provider_user_id=identity["id"],
             provider_email=email,
         )
     )

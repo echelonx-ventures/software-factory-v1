@@ -21,14 +21,13 @@ Burst: 2x normal limit for 30s windows.
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
 import os
 import time
-from enum import Enum
 from typing import Any, Dict, Optional, Tuple
 
 import redis
+
+from core.config_store import setting
 
 # ============================================================================
 # Configuration
@@ -42,56 +41,6 @@ REDIS_PASSWORD: Optional[str] = os.getenv("RATE_LIMIT_REDIS_PASSWORD")
 REDIS_DB: int = int(os.getenv("RATE_LIMIT_REDIS_DB", "2"))
 
 KEY_PREFIX: str = "rl"
-
-# ============================================================================
-# Tier definitions
-# ============================================================================
-
-
-class Tier(str, Enum):
-    STARTER = "starter"
-    GROWTH = "growth"
-    PRO = "pro"
-    ENTERPRISE = "enterprise"
-
-
-_TIER_LIMITS: Dict[Tier, Dict[str, Any]] = {
-    Tier.STARTER: {
-        "req_per_min": 120,
-        "build_per_min": 5,
-        "tokens_per_day": 100_000,
-        "burst_multiplier": 2.0,
-        "burst_window_s": 30,
-    },
-    Tier.GROWTH: {
-        "req_per_min": 300,
-        "build_per_min": 20,
-        "tokens_per_day": 500_000,
-        "burst_multiplier": 2.0,
-        "burst_window_s": 30,
-    },
-    Tier.PRO: {
-        "req_per_min": 500,
-        "build_per_min": 100,
-        "tokens_per_day": 2_000_000,
-        "burst_multiplier": 2.0,
-        "burst_window_s": 30,
-    },
-    Tier.ENTERPRISE: {
-        "req_per_min": -1,  # unlimited
-        "build_per_min": -1,
-        "tokens_per_day": -1,
-        "burst_multiplier": 1.0,
-        "burst_window_s": 30,
-    },
-}
-
-# Per-endpoint overrides (stricter than tier defaults)
-_ENDPOINT_LIMITS: Dict[str, Dict[str, int]] = {
-    "/projects": {"build_per_min": 3},  # project creation
-    "/projects/{project_id}/build": {"build_per_min": 2},  # build trigger
-}
-
 
 # ============================================================================
 # Redis connection pool
@@ -178,25 +127,9 @@ def _ensure_sha(client: redis.Redis) -> str:
 # ============================================================================
 
 
-def get_tier_limits(tier: Tier) -> Dict[str, Any]:
-    """Return the limit configuration for a given tier."""
-    return _TIER_LIMITS[tier]
-
-
-def resolve_tier(org_id: str) -> Tier:
-    """
-    Resolve a tier from org_id.  In production this would query the DB.
-    For now, default to STARTER unless the org_id contains 'enterprise'.
-    """
-    if "enterprise" in org_id.lower():
-        return Tier.ENTERPRISE
-    return Tier.STARTER
-
-
 def check_rate_limit(
     org_id: str,
     endpoint: str = "",
-    tier: Optional[Tier] = None,
     method: str = "GET",
 ) -> Tuple[bool, Dict[str, Any]]:
     """
@@ -210,44 +143,17 @@ def check_rate_limit(
     if not RATE_LIMIT_ENABLED:
         return True, {}
 
-    if tier is None:
-        tier = resolve_tier(org_id)
-
-    limits = _TIER_LIMITS[tier]
-
     # Determine which limit applies based on endpoint
     # Only creating or building a project is expensive; reads (such as status
     # polling) use the general limit.
     is_build_endpoint = method == "POST" and endpoint.rstrip("/").endswith(
         ("/projects", "/build")
     )
-    if is_build_endpoint:
-        limit_key = "build_per_min"
-    else:
-        limit_key = "req_per_min"
-
-    max_tokens = limits[limit_key]
+    limit_key = "build_starts_per_minute" if is_build_endpoint else "requests_per_minute"
+    effective_limit = setting(limit_key)
     window = 60  # seconds
-
-    # Apply endpoint-specific overrides
-    for ep_pattern, ep_limits in _ENDPOINT_LIMITS.items():
-        if ep_pattern in endpoint:
-            if limit_key in ep_limits:
-                max_tokens = ep_limits[limit_key]
-            break
-
-    # Burst: temporarily increase limit for burst_window
     now = time.time()
-    effective_limit = max_tokens
-    if max_tokens > 0:
-        burst_mult = limits.get("burst_multiplier", 1.0)
-        burst_window = limits.get("burst_window_s", 0)
-        if burst_window > 0:
-            # Allow burst tokens in addition to base
-            effective_limit = int(max_tokens * burst_mult)
-
-    # Redis key
-    bucket_key = f"{KEY_PREFIX}:{tier.value}:{org_id}:{limit_key}"
+    bucket_key = f"{KEY_PREFIX}:{org_id}:{limit_key}"
 
     try:
         client = _client()
@@ -281,47 +187,3 @@ def check_rate_limit(
     except (redis.ConnectionError, redis.TimeoutError, redis.RedisError):
         # Graceful degradation: allow request if Redis is down
         return True, {}
-
-
-async def check_rate_limit_async(
-    org_id: str,
-    endpoint: str = "",
-    tier: Optional[Tier] = None,
-) -> Tuple[bool, Dict[str, Any]]:
-    """Async wrapper around check_rate_limit (runs in executor)."""
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(
-        None, lambda: check_rate_limit(org_id, endpoint, tier)
-    )
-
-
-def record_token_usage(
-    org_id: str, tokens: int, tier: Optional[Tier] = None
-) -> bool:
-    """
-    Record daily token usage for a org.  Returns True if within limit.
-    """
-    if not RATE_LIMIT_ENABLED:
-        return True
-
-    if tier is None:
-        tier = resolve_tier(org_id)
-
-    limits = _TIER_LIMITS[tier]
-    daily_limit = limits["tokens_per_day"]
-    if daily_limit < 0:
-        return True
-
-    today = time.strftime("%Y-%m-%d")
-    bucket_key = f"{KEY_PREFIX}:{tier.value}:{org_id}:tokens:{today}"
-
-    try:
-        client = _client()
-        current = int(client.get(bucket_key) or "0")
-        if current + tokens > daily_limit:
-            return False
-        client.incrby(bucket_key, tokens)
-        client.expire(bucket_key, 86400 * 2)
-        return True
-    except (redis.ConnectionError, redis.TimeoutError, redis.RedisError):
-        return True

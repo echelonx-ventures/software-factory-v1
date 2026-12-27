@@ -19,13 +19,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config_store import get_plan, setting
+
 logger = structlog.get_logger("teams")
 
 # ---------------------------------------------------------------------------
 # Valid roles and permissions
 # ---------------------------------------------------------------------------
-
-MAX_ORGS_PER_OWNER = 3
 
 VALID_ROLES = {"owner", "admin", "member", "viewer"}
 
@@ -50,7 +50,6 @@ async def create_org(
     name: str,
     slug: str,
     owner_user_id: str,
-    plan: str = "starter",
 ) -> str:
     """
     Create a new organization.
@@ -64,8 +63,6 @@ async def create_org(
         URL-friendly unique identifier.
     owner_user_id : str
         UUID of the user who owns this org.
-    plan : str
-        Billing plan (starter, growth, pro, enterprise).
 
     Returns
     -------
@@ -86,8 +83,9 @@ async def create_org(
         text("SELECT COUNT(*) FROM organizations WHERE owner_id = :uid"),
         {"uid": uuid.UUID(owner_user_id)},
     )
-    if owned.scalar() >= MAX_ORGS_PER_OWNER:
-        raise ValueError(f"You can own at most {MAX_ORGS_PER_OWNER} organizations")
+    max_owned = setting("max_organizations")
+    if owned.scalar() >= max_owned:
+        raise ValueError(f"You can own at most {max_owned} organizations")
 
     org_id = str(uuid.uuid4())
 
@@ -102,7 +100,7 @@ async def create_org(
                 "name": name,
                 "slug": slug,
                 "owner_id": uuid.UUID(owner_user_id),
-                "plan": plan,
+                "plan": get_plan(None).code,
             },
         )
 

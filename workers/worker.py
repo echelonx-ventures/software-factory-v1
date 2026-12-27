@@ -14,15 +14,9 @@ Features:
 
 Environment variables:
     WORKER_COUNT       Number of worker threads (default: 3)
-    OLLAMA_URL         Ollama server for project builds (default: http://localhost:11434)
-    BUILD_MODEL        Model for project builds (default: the first one installed)
     OUTPUTS_DIR        Where build files are stored; must be shared with the API
     REDIS_URL          Redis connection string (default: redis://localhost:6379/0)
     DATABASE_URL       PostgreSQL connection string
-    MODEL_TIMEOUT      Seconds per model subprocess call (default: 240)
-    MAX_PROMPT_CHARS   Max prompt length (default: 5000)
-    MAX_RETRIES        Max retry attempts before DLQ (default: 3)
-    ALLOWED_MODELS     Comma-separated model whitelist
     LOG_LEVEL          Logging level (default: INFO)
     LOG_FORMAT         json or pretty (default: json)
 """
@@ -93,35 +87,6 @@ class HealthHandler(BaseHTTPRequestHandler):
                 "# TYPE worker_pool_active gauge",
                 f'worker_pool_active {(_pool_instance.health.count() if _pool_instance else 0)}',
             ]
-            # Cache metrics
-            try:
-                from workers.model_cache import cache_stats
-                stats = cache_stats()
-                lines.extend([
-                    "# HELP llm_cache_hits Total cache hits",
-                    "# TYPE llm_cache_hits counter",
-                    f'llm_cache_hits {stats["hits"]}',
-                    "# HELP llm_cache_misses Total cache misses",
-                    "# TYPE llm_cache_misses counter",
-                    f'llm_cache_misses {stats["misses"]}',
-                    "# HELP llm_cache_hit_rate Cache hit rate percentage",
-                    "# TYPE llm_cache_hit_rate gauge",
-                    f'llm_cache_hit_rate {stats["hit_rate_pct"]}',
-                ])
-            except Exception:
-                pass
-
-            # DLQ depth
-            try:
-                from workers.dead_letter import dlq_depth
-                lines.extend([
-                    "# HELP worker_dlq_depth Number of jobs in dead-letter queue",
-                    "# TYPE worker_dlq_depth gauge",
-                    f'worker_dlq_depth {dlq_depth()}',
-                ])
-            except Exception:
-                pass
-
             # Queue depth
             try:
                 from workers.distributed_queue import get_queue_depth

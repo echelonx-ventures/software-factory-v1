@@ -1,4 +1,7 @@
+"use client";
+
 import Link from "next/link";
+import { useSite } from "@/lib/site";
 
 export const inputClass =
   "w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all";
@@ -16,13 +19,13 @@ export function FormError({ children }: { children: string }) {
 
 /** Centered page for signed-out forms. */
 export default function AuthCard({ title, children }: { title: string; children: React.ReactNode }) {
+  const { site_name } = useSite();
   return (
     <div className="min-h-screen flex items-center justify-center px-4">
       <div className="w-full max-w-md space-y-8">
         <div className="text-center">
           <Link href="/" className="inline-flex items-center gap-2 text-lg font-bold mb-6">
-            <span className="text-sky-400">SF</span>
-            <span>Software Factory</span>
+            <span>{site_name}</span>
           </Link>
           <h1 className="text-2xl font-bold text-white">{title}</h1>
         </div>

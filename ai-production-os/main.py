@@ -1,16 +1,12 @@
 
+import asyncio
 import os
 import sys
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import Response, HTMLResponse, JSONResponse
 
 from fastapi.middleware.cors import CORSMiddleware
 
-from pydantic import BaseModel
-
-from typing import List, Optional
-
-import json, os, uuid, datetime
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -31,7 +27,6 @@ from core.api_versioning import (
 )
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "ai-production-os"))
-from auth import get_current_user
 
 # ---------------------------------------------------------------------------
 # New feature routers and middleware
@@ -43,7 +38,9 @@ from api.auth_endpoints import router as auth_router
 from api.compliance import router as compliance_router
 from api.cookies import router as cookies_router
 from core.billing_middleware import BillingMiddleware
-from core.rbac import require_platform_admin
+from core.config_store import keep_reloading, reload
+from core.database import get_session_context
+from core.subscriptions import keep_reconciling
 from core.http_cache import HTTPCacheMiddleware
 from api.gateway_middleware import GatewayMiddleware
 
@@ -206,28 +203,22 @@ app = FastAPI(
 
 app.openapi = custom_openapi_schema
 
+
+@app.on_event("startup")
+async def load_configuration() -> None:
+    async with get_session_context() as session:
+        await reload(session)
+    app.state.background_tasks = [
+        asyncio.create_task(keep_reloading()), asyncio.create_task(keep_reconciling()),
+    ]
+
+
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_origins = os.environ.get(
-    "CORS_ORIGINS", "http://localhost:3000,http://localhost:5000"
-).split(",")
-
-# Add OAuth callback URLs to allowed origins
-_oauth_callback = os.environ.get("OAUTH_CALLBACK_URL", "")
-if _oauth_callback and _oauth_callback not in _origins:
-    _origins.append(_oauth_callback)
-
-# Also allow the app's own origin for SAML redirects
-_saml_url = os.environ.get("SAML_SP_ASSERTION_URL", "")
-if _saml_url and _saml_url not in _origins:
-    # Extract origin from URL (scheme://host:port)
-    from urllib.parse import urlparse
-    _parsed = urlparse(_saml_url)
-    _origin = f"{_parsed.scheme}://{_parsed.netloc}"
-    if _origin not in _origins:
-        _origins.append(_origin)
+# Browsers use the website's own address, so no other origin is allowed by default
+_origins = [o for o in os.environ.get("CORS_ORIGINS", "").split(",") if o]
 
 app.add_middleware(
 
@@ -267,193 +258,6 @@ setup_error_handling(app)
 
 logger = get_logger("factory-scheduler")
 
-# Where the legacy /schedule endpoint keeps its queue files and logs.
-BASE = os.environ.get(
-    "APP_DATA_DIR", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
-
-QUEUE_DIR = os.path.join(BASE, "queue")
-
-LOG_DIR = os.path.join(BASE, "logs")
-
-os.makedirs(QUEUE_DIR, exist_ok=True)
-
-os.makedirs(LOG_DIR, exist_ok=True)
-
-MODELS = [
-
-    "phi4",
-
-    "qwen3-coder-next",
-
-    "codestral",
-
-    "deepseek-coder:6.7b",
-
-    "gemma4",
-
-    "llama3:8b"
-
-]
-
-MODULE_LIBRARY = {
-
-    "saas": [
-
-        "planner",
-
-        "database",
-
-        "backend",
-
-        "frontend",
-
-        "payments",
-
-        "notifications",
-
-        "qa",
-
-        "deploy"
-
-    ],
-
-    "mobile_app": [
-
-        "planner",
-
-        "backend",
-
-        "database",
-
-        "mobile_ui",
-
-        "qa",
-
-        "deploy"
-
-    ],
-
-    "landing_page": [
-
-        "planner",
-
-        "frontend",
-
-        "copywriting",
-
-        "seo",
-
-        "qa",
-
-        "deploy"
-
-    ],
-
-    "automation": [
-
-        "planner",
-
-        "workflow_engine",
-
-        "backend",
-
-        "notifications",
-
-        "qa"
-
-    ],
-
-    "default": [
-
-        "planner",
-
-        "backend",
-
-        "frontend",
-
-        "qa"
-
-    ]
-
-}
-
-MODEL_RECOMMEND = {
-
-    "planner": "phi4",
-
-    "database": "deepseek-coder:6.7b",
-
-    "backend": "codestral",
-
-    "frontend": "qwen3-coder-next",
-
-    "mobile_ui": "qwen3-coder-next",
-
-    "copywriting": "gemma4",
-
-    "seo": "gemma4",
-
-    "payments": "codestral",
-
-    "notifications": "codestral",
-
-    "workflow_engine": "codestral",
-
-    "qa": "llama3:8b",
-
-    "deploy": "phi4"
-
-}
-
-class AnalyzeReq(BaseModel):
-
-    prompt: str
-
-class JobItem(BaseModel):
-
-    seq: int
-
-    module: str
-
-    model: str
-
-    enabled: bool = True
-
-class ScheduleReq(BaseModel):
-
-    project_name: str
-
-    run_mode: str
-
-    run_at: Optional[str] = None
-
-    prompt: str
-
-    jobs: List[JobItem]
-
-def detect_type(prompt: str):
-
-    p = prompt.lower()
-
-    if any(x in p for x in ["saas", "crm", "booking", "marketplace"]):
-
-        return "saas"
-
-    if any(x in p for x in ["android", "ios", "mobile"]):
-
-        return "mobile_app"
-
-    if any(x in p for x in ["landing", "sales page", "hero page"]):
-
-        return "landing_page"
-
-    if any(x in p for x in ["automation", "bot", "workflow"]):
-
-        return "automation"
-
-    return "default"
-
 @app.get("/")
 
 @limiter.limit("20/minute")
@@ -476,118 +280,6 @@ async def metrics_endpoint():
     """Prometheus metrics endpoint."""
     from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
-
-@app.get("/meta")
-
-@limiter.limit("20/minute")
-def meta(request: Request, user: dict = Depends(get_current_user)):
-
-    return {
-
-        "models": MODELS,
-
-        "types": list(MODULE_LIBRARY.keys())
-
-    }
-
-@app.post("/analyze")
-
-@limiter.limit("5/minute")
-def analyze(request: Request, req: AnalyzeReq, user: dict = Depends(get_current_user)):
-
-    ptype = detect_type(req.prompt)
-
-    modules = MODULE_LIBRARY.get(ptype, MODULE_LIBRARY["default"])
-
-    rows = []
-
-    seq = 1
-
-    for mod in modules:
-
-        rows.append({
-
-            "seq": seq,
-
-            "module": mod,
-
-            "model": MODEL_RECOMMEND.get(mod, "phi4"),
-
-            "enabled": True
-
-        })
-
-        seq += 1
-
-    return {
-
-        "project_type": ptype,
-
-        "jobs": rows
-
-    }
-
-@app.post("/schedule")
-
-@limiter.limit("5/minute")
-def schedule(request: Request, req: ScheduleReq, user: dict = Depends(require_platform_admin)):
-
-    jid = str(uuid.uuid4())[:8]
-
-    payload = {
-
-        "id": jid,
-
-        "project_name": req.project_name,
-
-        "run_mode": req.run_mode,
-
-        "run_at": req.run_at,
-
-        "prompt": req.prompt,
-
-        "jobs": [x.dict() for x in req.jobs],
-
-        "status": "queued",
-
-        "created_at": str(datetime.datetime.utcnow())
-
-    }
-
-    path = os.path.join(QUEUE_DIR, f"{jid}.json")
-
-    with open(path, "w") as f:
-
-        json.dump(payload, f, indent=2)
-
-    with open(os.path.join(LOG_DIR, "events.log"), "a") as f:
-
-        f.write(f"QUEUED {jid} {req.project_name}\n")
-
-    logger.info("job_scheduled", job_id=jid, project=req.project_name)
-
-    return {
-
-        "queued": True,
-
-        "job_id": jid,
-
-    }
-
-@app.get("/queue")
-
-@limiter.limit("20/minute")
-def queue(request: Request, user: dict = Depends(require_platform_admin)):
-
-    out = []
-
-    for x in sorted(os.listdir(QUEUE_DIR)):
-
-        if x.endswith(".json"):
-
-            out.append(x)
-
-    return {"files": out}
 
 
 # ============================================================================

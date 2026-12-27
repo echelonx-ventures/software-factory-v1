@@ -4,8 +4,10 @@ import { useState } from "react";
 import AuthCard, { FormError, inputClass, submitClass } from "@/components/AuthCard";
 import { ApiError, errorMessage, resetPassword } from "@/lib/api";
 import { passwordSchema } from "@/lib/password";
+import { useSite } from "@/lib/site";
 
 export default function ResetPasswordPage() {
+  const { password_min_length } = useSite();
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -14,7 +16,7 @@ export default function ResetPasswordPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const check = passwordSchema.safeParse(password);
+    const check = passwordSchema(password_min_length).safeParse(password);
     if (!check.success) {
       setError(check.error.issues.map((issue) => issue.message).join(". "));
       return;
@@ -57,7 +59,7 @@ export default function ResetPasswordPage() {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 12 characters"
+              placeholder={`At least ${password_min_length} characters`}
               className={inputClass}
             />
           </div>
