@@ -5,6 +5,7 @@ import Link from "next/link";
 import { FormError } from "@/components/AuthCard";
 import Navbar from "@/components/Navbar";
 import PlanFeatures from "@/components/PlanFeatures";
+import BillingDetailsForm from "@/components/BillingDetailsForm";
 import PaymentPanel from "@/components/PaymentPanel";
 import { primaryButton, secondaryButton } from "@/components/ui";
 import {
@@ -15,13 +16,14 @@ import {
   getCurrentPlan,
   getUsage,
   refreshSubscription,
+  saveBillingDetails,
   startCheckout,
   type Billing,
   type CurrentPlan,
   type Usage,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatDate, formatPrice } from "@/lib/format";
+import { formatDate, formatPrice, taxNote } from "@/lib/format";
 import { useSite } from "@/lib/site";
 
 function Meter({ label, used, limit }: { label: string; used: number; limit: number | null }) {
@@ -49,7 +51,7 @@ const POLL_MS = 5000;
 
 export default function BillingPage() {
   const { user } = useAuth();
-  const { plans, support_email, legal_published } = useSite();
+  const { plans, support_email, legal_published, tax: taxPrices } = useSite();
   const [plan, setPlan] = useState<CurrentPlan | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   /** Stays null for members who may not manage billing. */
@@ -94,6 +96,7 @@ export default function BillingPage() {
     return () => clearInterval(timer);
   }, [pendingId, loadPlan]);
 
+  /** Returns whether it worked. */
   const run = async (action: () => Promise<Billing>) => {
     setBusy(true);
     setError("");
@@ -101,15 +104,18 @@ export default function BillingPage() {
       setBilling(await action());
       setChoosing(null);
       await loadPlan();
+      return true;
     } catch (err) {
       setError(errorMessage(err));
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
   const nameOf = (code: string) => plans.find((p) => p.code === code)?.name ?? code;
-  const { current, pending, providers = [], payments = [] } = billing ?? {};
+  const { current, pending, providers = [], payments = [], tax } = billing ?? {};
+  const detailsMissing = tax != null && tax.details === null;
 
   return (
     <div className="min-h-screen">
@@ -168,19 +174,40 @@ export default function BillingPage() {
           />
         )}
 
+        {tax && orgId && providers.length > 0 && (
+          <BillingDetailsForm
+            details={tax.details}
+            busy={busy}
+            onSave={(details) => run(() => saveBillingDetails(orgId, details))}
+          />
+        )}
+
         <section className="space-y-4">
           <h2 className="text-lg font-semibold text-white">Plans</h2>
           <div className="grid md:grid-cols-3 gap-6">
             {plans.map((option) => {
               const isCurrent = plan?.plan === option.code && !current?.cancel_at_period_end;
-              const canBuy = option.price_monthly > 0 && providers.length > 0 && plan && !isCurrent && !pending;
+              const canBuy = option.price_monthly > 0 && providers.length > 0 && plan && !isCurrent && !pending && !detailsMissing;
+              const quote = tax?.quotes[option.code];
               return (
                 <div key={option.code} className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-4">
                   <h3 className="font-semibold text-white">{option.name}</h3>
                   <p className="text-2xl font-bold text-white">
                     {formatPrice(option.price_monthly, option.currency)}
-                    <span className="text-sm font-normal text-zinc-500"> per month</span>
+                    <span className="text-sm font-normal text-zinc-500">
+                      {" "}per month{option.price_monthly > 0 && taxPrices && `, ${taxNote(taxPrices)}`}
+                    </span>
                   </p>
+                  {quote && quote.taxes.length > 0 && (
+                    <p className="text-sm text-zinc-400">
+                      {formatPrice(Number(quote.net), option.currency)}
+                      {quote.taxes.map((t) => ` + ${formatPrice(Number(t.amount), option.currency)} ${t.name}`)} ={" "}
+                      <span className="text-white">{formatPrice(Number(quote.total), option.currency)}</span>
+                    </p>
+                  )}
+                  {quote?.reverse_charge && (
+                    <p className="text-sm text-zinc-400">No tax is charged: your business accounts for it.</p>
+                  )}
                   <PlanFeatures plan={option} />
                   {isCurrent && <p className="text-sm text-green-400">Your plan</p>}
                   {canBuy && choosing !== option.code && (
@@ -255,6 +282,11 @@ export default function BillingPage() {
                   <span className="w-32">{formatDate(payment.paid_at)}</span>
                   <span className="mr-auto">{nameOf(payment.plan)}</span>
                   <span className="text-white">{formatPrice(payment.amount, payment.currency)}</span>
+                  {payment.invoice && (
+                    <Link href={`/invoices/${payment.invoice.id}`} className="text-sky-400 hover:text-sky-300">
+                      Invoice {payment.invoice.number}
+                    </Link>
+                  )}
                   {payment.receipt_url && (
                     <a href={payment.receipt_url} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300">
                       Receipt

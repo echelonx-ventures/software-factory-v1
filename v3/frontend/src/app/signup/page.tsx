@@ -46,8 +46,10 @@ export default function SignupPage() {
     setError("");
     setLoading(true);
     try {
-      await signup(data.email, data.password, data.name);
-      window.location.assign(site.setup_required ? "/setup" : "/dashboard");
+      const { user } = await signup(data.email, data.password, data.name);
+      window.location.assign(
+        site.setup_required ? "/setup" : user.must_confirm_email ? "/confirm-email" : "/dashboard"
+      );
     } catch (err) {
       const violations = err instanceof ApiError ? err.violations : [];
       setError(violations.length ? violations.join(". ") : errorMessage(err));

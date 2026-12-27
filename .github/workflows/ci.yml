@@ -80,7 +80,7 @@ jobs:
       - name: Test
         # Any skipped test means the setup above is broken, so it fails the job
         run: |
-          python -m pytest tests/test_access_control.py tests/test_platform_config.py tests/test_payments.py \
+          python -m pytest tests/test_access_control.py tests/test_platform_config.py tests/test_payments.py tests/test_tax.py \
             tests/test_backup_archive.py -q -rs | tee "$RUNNER_TEMP/tests.txt"
           ! grep -qE "[0-9]+ skipped" "$RUNNER_TEMP/tests.txt"
         env:

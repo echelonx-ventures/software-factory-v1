@@ -65,6 +65,11 @@ class State:
     payments: List[Payment] = field(default_factory=list)
 
 
+def decimals(currency: str) -> int:
+    """Decimal places of the prices we charge; three-decimal currencies are charged in steps of 0.01."""
+    return 0 if currency in _ZERO_DECIMAL or currency in ("ISK", "UGX") else 2
+
+
 def _unit(currency: str) -> int:
     return 1 if currency in _ZERO_DECIMAL else 1000 if currency in _THREE_DECIMAL else 100
 

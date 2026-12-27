@@ -22,7 +22,13 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <nav className="sticky top-0 z-50 border-b border-[var(--border)] bg-[var(--background)]/80 backdrop-blur-md">
+    <nav className="sticky top-0 z-50 border-b border-[var(--border)] bg-[var(--background)]/80 backdrop-blur-md print:hidden">
+      {user?.must_confirm_email && (
+        <p role="status" className="px-4 py-2 text-center text-sm bg-amber-500/10 text-amber-300">
+          Confirm your email address to start building.{" "}
+          <Link href="/confirm-email" className="underline hover:text-amber-200">Enter the code</Link>
+        </p>
+      )}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex h-16 items-center justify-between">
           {/* Logo */}

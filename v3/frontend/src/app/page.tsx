@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowRight, Code, Download, Rocket, Shield } from "lucide-react";
 import PlanFeatures from "@/components/PlanFeatures";
 import { getSite } from "@/lib/get-site";
-import { formatPrice } from "@/lib/format";
+import { formatPrice, taxNote } from "@/lib/format";
 
 const STEPS = [
   { icon: Rocket, title: "1. Describe it", text: "Say what the app should store and what people should be able to do." },
@@ -74,7 +74,9 @@ export default async function LandingPage() {
                 <h3 className="text-lg font-semibold text-white">{plan.name}</h3>
                 <p className="text-3xl font-bold text-white">
                   {formatPrice(plan.price_monthly, plan.currency)}
-                  <span className="text-base font-normal text-zinc-500"> per month</span>
+                  <span className="text-base font-normal text-zinc-500">
+                    {" "}per month{plan.price_monthly > 0 && site.tax && `, ${taxNote(site.tax)}`}
+                  </span>
                 </p>
                 <PlanFeatures plan={plan} />
               </div>

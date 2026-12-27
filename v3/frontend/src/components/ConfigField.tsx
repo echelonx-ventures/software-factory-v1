@@ -60,6 +60,7 @@ export default function ConfigField({ field, value, onChange, secretSaved, model
         <textarea rows={String(value ?? "").length > 500 ? 16 : 3} required={required} {...common} />
       ) : field.kind === "select" ? (
         <select required={required} {...common}>
+          {!field.required && <option value="">None</option>}
           {field.choices?.map((choice) => (
             <option key={choice.value} value={choice.value}>
               {choice.label}

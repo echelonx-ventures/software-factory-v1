@@ -4,6 +4,8 @@ export interface User {
   full_name: string | null;
   org_id: string;
   is_platform_admin: boolean;
+  /** Building and paying have to wait until this is false. */
+  must_confirm_email: boolean;
 }
 
 export type ProjectStatus = "draft" | "queued" | "building" | "done" | "failed";
@@ -132,6 +134,9 @@ export const logout = () => auth<void>("logout");
 
 export const getMe = () => api<User>("/auth/me");
 
+export const sendEmailCode = () => api<void>("/auth/email/send-code", "POST");
+export const confirmEmail = (code: string) => api<void>("/auth/email/confirm", "POST", { code });
+
 export const updateMe = (full_name: string) => api<void>("/auth/me", "PATCH", { full_name });
 
 // -- Projects --
@@ -193,8 +198,70 @@ export interface Billing {
   current: Subscription | null;
   pending: Subscription | null;
   providers: { id: string; name: string }[];
-  payments: { amount: number; currency: string; paid_at: string; receipt_url: string | null; plan: string }[];
+  payments: {
+    amount: number;
+    currency: string;
+    paid_at: string;
+    receipt_url: string | null;
+    plan: string;
+    invoice: { id: string; number: string } | null;
+  }[];
+  /** Null while tax is turned off. */
+  tax: { details: BillingDetails | null; quotes: Record<string, Quote> } | null;
 }
+
+export interface BillingDetails {
+  name: string;
+  address: string;
+  country: string;
+  region: string;
+  tax_number: string;
+}
+
+/** Amounts are decimal strings, so that nothing is lost to rounding. */
+export interface Quote {
+  net: string;
+  taxes: { name: string; percent: string; amount: string }[];
+  total: string;
+  reverse_charge: boolean;
+  note: string;
+}
+
+export interface Invoice extends Quote {
+  id: string;
+  number: string;
+  issued_on: string;
+  paid_on: string;
+  seller: { name: string; address: string; country: string; tax_number: string | null; email: string | null };
+  buyer: {
+    name: string;
+    address: string;
+    country: string;
+    region: string;
+    region_code: string;
+    tax_number: string;
+  } | null;
+  description: string;
+  service_code: string | null;
+  currency: string;
+  footer: string | null;
+}
+
+interface Place {
+  code: string;
+  name: string;
+}
+export interface Places {
+  countries: Place[];
+  /** Only for countries where a region must be chosen from a list. */
+  regions: Record<string, Place[]>;
+}
+
+export const getPlaces = () => api<Places>("/site/places");
+export const saveBillingDetails = (orgId: string, details: BillingDetails) =>
+  api<Billing>(`/billing/details?org_id=${orgId}`, "PUT", details);
+export const getInvoice = (id: string, asAdmin: boolean) =>
+  api<Invoice>(`/${asAdmin ? "admin" : "billing"}/invoices/${id}`);
 
 export const getBilling = (orgId: string) => api<Billing>(`/billing/subscription?org_id=${orgId}`);
 export const startCheckout = (org_id: string, plan: string, provider_id: string) =>
@@ -326,3 +393,18 @@ export interface Backup {
 
 export const listBackups = () => api<Backup[]>("/admin/backups");
 export const requestBackup = () => api<Backup[]>("/admin/backups", "POST");
+
+export interface TaxRule {
+  country: string;
+  region: string;
+  taxes: { name: string; percent: string }[];
+  reverse_charge: boolean;
+  note: string;
+}
+
+export const listTaxRules = () => api<TaxRule[]>("/admin/tax-rules");
+export const saveTaxRules = (rules: TaxRule[]) => api<TaxRule[]>("/admin/tax-rules", "PUT", rules);
+export const listInvoices = (first: string, last: string) =>
+  api<Invoice[]>(`/admin/invoices?first=${first}&last=${last}`);
+export const invoicesCsvUrl = (first: string, last: string) =>
+  `/api/backend/admin/invoices.csv?first=${first}&last=${last}`;

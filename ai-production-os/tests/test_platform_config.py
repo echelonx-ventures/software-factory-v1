@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import socketserver
 import threading
@@ -213,6 +214,43 @@ def test_email_provider_and_password_reset(admin):
         time.sleep(0.1)
     token = mail.messages[1].split("https://example.com/reset-password#")[1].split()[0]
     customer.ok("POST", "/auth/password/reset", {"token": token, "new_password": "An0ther-Passw0rd!"})
+
+    # From now on new customers must confirm their address before they cost or pay anything
+    def newest_code(to: str) -> str:
+        deadline = time.monotonic() + 10
+        while True:
+            for message in reversed(mail.messages):
+                if f"To: {to}" in message:
+                    return re.search(r"^Subject: (\d{6}) ", message, re.M)[1]
+            assert time.monotonic() < deadline, "no code arrived"
+            time.sleep(0.1)
+
+    new, thief = Client().register(), Client().register()
+    assert new.ok("GET", "/auth/me")["must_confirm_email"] is True
+    assert admin.ok("GET", "/auth/me")["must_confirm_email"] is False
+    project = new.ok("POST", "/api/v1/projects", {"name": "P", "prompt": "An app"})["id"]
+    for path, body in ((f"/api/v1/projects/{project}/build", None),
+                       ("/api/v1/billing/checkout", {"org_id": new.org, "plan": "pro", "provider_id": "x"})):
+        status, message = new.call("POST", path, body)
+        assert status == 403 and "confirm your email" in message
+    code = newest_code(new.email)
+    assert new.call("POST", "/auth/email/send-code")[0] == 429  # one was just sent
+    assert thief.call("POST", "/auth/email/confirm", {"code": code})[0] == 400  # somebody else's code
+    new.ok("POST", "/auth/email/confirm", {"code": f" {code[:3]} {code[3:]} "})
+    assert new.ok("GET", "/auth/me")["must_confirm_email"] is False
+    assert new.call("POST", f"/api/v1/projects/{project}/build")[0] != 403
+
+    # Guessing ends after five tries, even with the right code
+    code = newest_code(thief.email)
+    for guess in range(4):  # one try was used above
+        assert "not correct" in thief.call("POST", "/auth/email/confirm", {"code": f"x{guess}"})[1]
+    assert "no longer valid" in thief.call("POST", "/auth/email/confirm", {"code": code})[1]
+    assert thief.ok("GET", "/auth/me")["must_confirm_email"] is True
+
+    for p in admin.ok("GET", "/api/v1/admin/providers"):
+        if p["kind"] == "email":
+            admin.ok("DELETE", f"/api/v1/admin/providers/{p['id']}")
+    assert thief.ok("GET", "/auth/me")["must_confirm_email"] is False  # nobody is stuck without email
 
 
 def test_sign_in_provider(admin, fake):

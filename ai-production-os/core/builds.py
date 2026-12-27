@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.billing import check_quota, record_build
+from core import email_confirmation
 from core.config_store import load_providers
 from core.webhooks import fire_event
 
@@ -63,9 +64,10 @@ async def start_build(
     """
     Queue a build of the project. The caller must have checked access.
 
-    Raises 404 (no project), 409 (already building), 429 (quota used up) or
+    Raises 403 (email not confirmed), 404 (no project), 409 (already building), 429 (quota used up) or
     503 (queue unreachable; the project is left as it was).
     """
+    await email_confirmation.require(session, user_id)
     pid = uuid.UUID(project_id)
     row = (
         await session.execute(

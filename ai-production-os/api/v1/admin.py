@@ -13,19 +13,21 @@ import os
 import re
 import secrets as token_utils
 import uuid
+from datetime import date
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
-from core import config_store, subscriptions
+from core import config_store, invoicing, subscriptions
 from core.config_store import Provider, load_providers, seal
 from core.database import get_db_session
 from core.rbac import platform_admin_exists, require_platform_admin
 from platform_config import ai, mail, payments, signin, storage
+from platform_config.tax import Rule
 from platform_config.catalog import PROVIDER_KINDS, SETTING_GROUPS, SETTINGS, check_settings, clean_provider, clean_value
 
 router = APIRouter(prefix="/admin", tags=["v1-admin"])
@@ -442,6 +444,65 @@ async def record_payment(
     await _audit(session, user, "payment_recorded", "subscription", {"id": str(sub.id), "amount": float(sub.amount)})
     await subscriptions.record_manual_payment(session, sub)
     return await manual_payments(session)
+
+
+# -- Tax and invoices -----------------------------------------------------------
+
+
+class Tax(BaseModel):
+    name: str
+    percent: str
+
+
+class TaxRule(BaseModel):
+    country: str = ""
+    region: str = ""
+    taxes: List[Tax] = Field(default_factory=list, max_length=5)
+    reverse_charge: bool = False
+    note: str = ""
+
+
+@admin.get("/tax-rules")
+async def list_tax_rules(session: AsyncSession = Depends(get_db_session)) -> List[Dict[str, Any]]:
+    return [vars(r) for r in await invoicing.load_rules(session)]
+
+
+@admin.put("/tax-rules")
+async def replace_tax_rules(
+    rules: List[TaxRule],
+    user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> List[Dict[str, Any]]:
+    """Save the whole list of rules. The most specific one for a customer's place applies."""
+    if len(rules) > 500:
+        raise ValueError("There can be at most 500 rules")
+    await invoicing.save_rules(session, [Rule(**r.model_dump()) for r in rules])
+    await _audit(session, user, "tax_rules_updated", "platform", {"rules": [r.model_dump() for r in rules]})
+    await session.commit()
+    return await list_tax_rules(session)
+
+
+@admin.get("/invoices")
+async def list_invoices(
+    first: date, last: date, session: AsyncSession = Depends(get_db_session)
+) -> List[Dict[str, Any]]:
+    return [invoicing.show(r) for r in await invoicing.list_invoices(session, first, last)]
+
+
+@admin.get("/invoices.csv")
+async def export_invoices(first: date, last: date, session: AsyncSession = Depends(get_db_session)) -> Response:
+    """For the accountant, or a tax return."""
+    content = invoicing.to_csv(await invoicing.list_invoices(session, first, last))
+    return Response(
+        "\ufeff" + content,  # tells Excel that this is UTF-8
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="invoices-{first}-to-{last}.csv"'},
+    )
+
+
+@admin.get("/invoices/{invoice_id}")
+async def get_invoice(invoice_id: uuid.UUID, session: AsyncSession = Depends(get_db_session)) -> Dict[str, Any]:
+    return invoicing.show(await invoicing.get_invoice(session, invoice_id))
 
 
 # -- Backups ------------------------------------------------------------------
