@@ -14,7 +14,7 @@ import datetime
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.types import ASGIApp
@@ -106,7 +106,7 @@ def create_versioned_router(
     prefix: str,
     version: str = "v1",
     tags: Optional[List[str]] = None,
-) -> "APIRouter":
+) -> APIRouter:
     """
     Create a router with versioned prefix.
 
@@ -124,8 +124,6 @@ def create_versioned_router(
     APIRouter
         A FastAPI router with the versioned prefix.
     """
-    from fastapi import APIRouter
-
     full_prefix = f"/api/{version}/{prefix}"
     return APIRouter(prefix=full_prefix, tags=tags or [f"{version}-{prefix}"])
 

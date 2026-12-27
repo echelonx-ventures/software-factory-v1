@@ -115,7 +115,7 @@ def mask_key(key: str) -> str:
         return "****"
     prefix = key[: len(KEY_FORMAT_PREFIX)]
     suffix = key[-6:]
-    return f"{prefix}{'*' * (len(key) - prefix_len - 6)}{suffix}"
+    return f"{prefix}{'*' * (len(key) - len(prefix) - 6)}{suffix}"
 
 
 # ============================================================================
