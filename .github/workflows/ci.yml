@@ -136,13 +136,15 @@ jobs:
     name: Known vulnerabilities (report only)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - run: pipx run pip-audit -r ai-production-os/requirements.txt -r workers/requirements.txt
-      - if: always()
+      - name: Python packages
+        run: |
+          pipx run pip-audit -r ai-production-os/requirements.txt -r workers/requirements.txt ||
+            echo "::warning::Python packages with known vulnerabilities, see the log"
+      - name: Website packages
         working-directory: v3/frontend
-        run: npm audit --omit=dev
+        run: npm audit --omit=dev || echo "::warning::Website packages with known vulnerabilities, see the log"
