@@ -131,7 +131,8 @@ def last_exception(log: Path, since: int) -> tuple[str, int]:
     text = data[since:].decode(errors="replace")
     start = text.rfind("Traceback (most recent call last)")
     if start == -1:
-        return text.strip()[-600:], len(data)
+        lines = [line for line in text.splitlines() if not line.startswith("INFO:")]
+        return "\n".join(lines).strip()[-600:], len(data)
     lines = [line for line in text[start:].splitlines() if line and not line.startswith("INFO:")]
     # Frames in the app's own file, plus the exception itself
     own = [line.strip() for line in lines if "main.py" in line]
@@ -183,7 +184,8 @@ def exercise(log: Path) -> List[Error]:
             fail(f"{method.upper()} {path} did not respond within {REQUEST_TIMEOUT} seconds.")
         elif status >= 500:
             sent = f" with body {json.dumps(payload)}" if payload is not None else ""
-            fail(f"{method.upper()} {path}{sent} returned status {status}.")
+            # An app that catches its own exceptions logs nothing; the reply is the only clue
+            fail(f"{method.upper()} {path}{sent} returned status {status} and replied {reply[:300]!r}.")
         if len(errors) >= MAX_ERRORS:
             break
     if not errors and not successes:

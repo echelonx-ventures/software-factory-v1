@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from platform_config.ai import Reply
 from workers import project_builder as pb
 
 SPEC = {
@@ -97,3 +98,32 @@ def test_release_is_packaged(files):
     released = pb.release_files(files)
     assert {"main.py", "Dockerfile", "requirements.txt", "README.md"} <= released.keys()
     assert "Track tasks." in released["README.md"]
+
+
+def test_a_repair_that_changes_nothing_is_followed_by_a_rewrite(files, monkeypatch):
+    broken = MAIN.replace("import sqlite3", "import requests")
+    replies = iter([broken, MAIN])
+    prompts = []
+
+    class LLM:
+        model = "m"
+
+        def chat(self, system, prompt, schema=None):
+            prompts.append(prompt)
+            return Reply(next(replies), 1, 1)
+
+    class Store:
+        project_id = "p"
+
+        def __getattr__(self, _):
+            return lambda *args, **kwargs: None
+
+    monkeypatch.setattr(pb, "SANDBOX_URL", "")
+    build = pb.ProjectBuild({}, LLM(), Store(), {"max_repair_rounds": 3, "build_instructions": None})
+    build.files = {**files, "main.py": broken}
+    build._verify("Tasks", "Track tasks")
+
+    assert build.files["main.py"] == MAIN.strip() + "\n"
+    first, second = prompts
+    assert "import requests" in first  # shown the broken file and asked to fix it
+    assert "import requests" not in second and "'requests'" in second  # only told what was wrong

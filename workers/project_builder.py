@@ -136,8 +136,19 @@ FILE_RULES = {
         "- On startup create the database by running schema.sql, located next to main.py. The "
         "database path comes from the DATABASE_PATH environment variable, default 'app.db' "
         "next to main.py.\n"
-        "- Open a new sqlite3 connection per request with row_factory = sqlite3.Row and "
-        "PRAGMA foreign_keys = ON, and always close it. Use plain `def` endpoints.\n"
+        "- Use plain `def` endpoints, and exactly this helper for every database access:\n"
+        "      from contextlib import contextmanager\n"
+        "      @contextmanager\n"
+        "      def database():\n"
+        "          conn = sqlite3.connect(DATABASE_PATH)\n"
+        "          conn.row_factory = sqlite3.Row\n"
+        "          conn.execute('PRAGMA foreign_keys = ON')\n"
+        "          try:\n"
+        "              yield conn\n"
+        "              conn.commit()\n"
+        "          finally:\n"
+        "              conn.close()\n"
+        "  as in: with database() as conn: rows = conn.execute(...).fetchall()\n"
         "- Every endpoint path starts with /api/. Implement every endpoint in the spec.\n"
         "- Validate input with pydantic models; use parameterized SQL only; return 404 for "
         "missing records and 4xx for invalid input or constraint violations.\n"
@@ -212,6 +223,17 @@ def _repair_prompt(path: str, name: str, request: str, files: Dict[str, str], er
         _file_prompt(path, name, request, files)
         + f"\n\nThe current {path} has these problems. Fix all of them and keep everything "
         f"else working:\n{problems}"
+    )
+
+
+def _rewrite_prompt(path: str, name: str, request: str, files: Dict[str, str], errors: List[str]) -> str:
+    """For when a repair changed nothing: start over without the broken file in view."""
+    others = {p: content for p, content in files.items() if p != path}
+    problems = "\n".join(f"- {e}" for e in errors)
+    return (
+        _file_prompt(path, name, request, others)
+        + f"\n\nAn earlier version of {path} had the problems below, and patching it did not help. "
+        f"Write a new version that avoids them:\n{problems}"
     )
 
 
@@ -451,6 +473,14 @@ def check_api_calls(files: Dict[str, str]) -> Check:
         if not any(_same_path(c, p) for c in candidates for p in paths):
             check.errors.append(f"The page calls {url}, but main.py has no such endpoint.")
     return check
+
+
+def _same_errors(errors: List[str], previous: List[str]) -> bool:
+    """Compares ignoring details that differ on every run, such as temporary paths."""
+    def normal(items: List[str]) -> List[str]:
+        return [re.sub(r"/tmp/\w+|\d+", "", item) for item in items]
+
+    return normal(errors) == normal(previous)
 
 
 CHECKS: tuple[Callable[[Dict[str, str]], Check], ...] = (
@@ -826,6 +856,7 @@ class ProjectBuild:
 
     def _verify(self, name: str, request: str) -> None:
         with self._step("qa"):
+            previous: List[str] = []
             for round_number in range(self.max_repair_rounds + 1):
                 checks = run_checks(self.files)
                 failed = [c for c in checks if not c.passed]
@@ -839,8 +870,10 @@ class ProjectBuild:
                 # backend can change what is wrong with the frontend.
                 path = next(p for p in GENERATED_FILES if any(c.file == p for c in failed))
                 errors = [e for c in failed if c.file == path for e in c.errors]
+                make_prompt = _rewrite_prompt if _same_errors(errors, previous) else _repair_prompt
+                previous = errors
                 self.files[path] = extract_code(
-                    self._ask("qa", _repair_prompt(path, name, request, self.files, errors))
+                    self._ask("qa", make_prompt(path, name, request, self.files, errors))
                 )
             self.store.qa_report(checks)
             if failed:
