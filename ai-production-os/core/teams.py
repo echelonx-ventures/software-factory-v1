@@ -25,6 +25,8 @@ logger = structlog.get_logger("teams")
 # Valid roles and permissions
 # ---------------------------------------------------------------------------
 
+MAX_ORGS_PER_OWNER = 3
+
 VALID_ROLES = {"owner", "admin", "member", "viewer"}
 
 # Permission hierarchy: higher value = more permissions
@@ -73,8 +75,20 @@ async def create_org(
     Raises
     ------
     ValueError
-        If the slug is already taken.
+        If the slug is already taken, or the user owns too many organizations.
     """
+    # Each organization gets its own monthly builds, so without a cap one
+    # person could create organizations for unlimited builds
+    await session.execute(
+        text("SELECT 1 FROM users WHERE id = :uid FOR UPDATE"), {"uid": uuid.UUID(owner_user_id)}
+    )
+    owned = await session.execute(
+        text("SELECT COUNT(*) FROM organizations WHERE owner_id = :uid"),
+        {"uid": uuid.UUID(owner_user_id)},
+    )
+    if owned.scalar() >= MAX_ORGS_PER_OWNER:
+        raise ValueError(f"You can own at most {MAX_ORGS_PER_OWNER} organizations")
+
     org_id = str(uuid.uuid4())
 
     try:

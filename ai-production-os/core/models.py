@@ -29,6 +29,8 @@ from sqlalchemy.orm import (
     relationship,
 )
 
+from core.encryption import EncryptedType
+
 
 class Base(DeclarativeBase):
     """Base class for all ORM models."""
@@ -65,9 +67,11 @@ class User(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(Text, nullable=False, default="founder")
     status: Mapped[str] = mapped_column(Text, nullable=False, default="active")
 
+    email_verified_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # MFA fields
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    mfa_secret: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mfa_secret: Mapped[Optional[str]] = mapped_column(EncryptedType, nullable=True)
 
     # Account lockout
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

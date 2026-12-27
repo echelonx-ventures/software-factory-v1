@@ -105,8 +105,8 @@ async def callback(provider: str, code: str) -> dict[str, Any]:
         code: The authorization code from the OAuth redirect.
 
     Returns:
-        Dict with keys: ``email``, ``name``, ``provider``, ``provider_user_id``,
-        ``access_token``.
+        Dict with keys: ``email``, ``name``, ``provider``, ``provider_user_id``.
+        ``email`` is ``None`` unless the provider has verified it.
 
     Raises:
         OAuthError: On any failure during token exchange or user info retrieval.
@@ -131,9 +131,6 @@ async def callback(provider: str, code: str) -> dict[str, Any]:
         "name": user_info.get("name") or user_info.get("login"),
         "provider": provider,
         "provider_user_id": str(user_info.get("id")),
-        "access_token": access_token,
-        "refresh_token": token_data.get("refresh_token"),
-        "token_expires_in": token_data.get("expires_in"),
     }
 
 
@@ -184,18 +181,14 @@ async def _fetch_userinfo(
             raise OAuthError(f"Failed to fetch user info: {resp.text}")
         user_info = resp.json()
 
-        # GitHub may not return email in main profile; fetch separately
-        if not user_info.get("email"):
-            email_resp = await client.get(
-                "https://api.github.com/user/emails",
-                headers={"Authorization": f"token {access_token}", "Accept": "application/json"},
-            )
-            if email_resp.status_code == 200:
-                emails = email_resp.json()
-                for e in emails:
-                    if e.get("primary") and e.get("verified"):
-                        user_info["email"] = e["email"]
-                        break
+        # The profile email is whatever the user typed; only trust the verified one
+        user_info["email"] = None
+        email_resp = await client.get("https://api.github.com/user/emails", headers=headers)
+        if email_resp.status_code == 200:
+            for e in email_resp.json():
+                if e.get("primary") and e.get("verified"):
+                    user_info["email"] = e["email"]
+                    break
 
         return user_info
 
@@ -207,7 +200,10 @@ async def _fetch_userinfo(
         )
         if resp.status_code != 200:
             raise OAuthError(f"Failed to fetch user info: {resp.text}")
-        return resp.json()
+        user_info = resp.json()
+        if not user_info.get("verified_email"):
+            user_info["email"] = None
+        return user_info
 
 
 def is_provider_configured(provider: str) -> bool:

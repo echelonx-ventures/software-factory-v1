@@ -82,7 +82,7 @@ async def api_cost_by_module(
     user: dict = Depends(get_current_user),
 ):
     """Get cost breakdown by module across all projects."""
-    return await get_cost_by_module(session)
+    return await get_cost_by_module(session, user["user_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +95,7 @@ async def api_cost_by_model(
     user: dict = Depends(get_current_user),
 ):
     """Get cost breakdown by model across all projects."""
-    return await get_cost_by_model(session)
+    return await get_cost_by_model(session, user["user_id"])
 
 
 # ---------------------------------------------------------------------------

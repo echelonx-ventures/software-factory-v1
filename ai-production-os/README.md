@@ -8,7 +8,7 @@ You need Docker, and [Ollama](https://ollama.com) running with a coding model
 installed (for example `ollama pull qwen2.5-coder:14b`; larger models give better apps).
 
 ```bash
-cp .env.example .env    # then set JWT_SECRET_KEY and change every "changeme"
+cp .env.example .env    # then set JWT_SECRET_KEY and PII_ENCRYPTION_KEY, and change every "changeme"
 docker compose up -d --build
 ```
 
@@ -23,6 +23,21 @@ production: browsers don't send its login cookies over plain HTTP, except on loc
 ```bash
 python3 scripts/smoke_test.py http://localhost:3000    # full path, one real build
 python3 -m pytest ../workers/tests                     # needs workers/requirements.txt, pytest
+```
+
+The access-control tests attack a running API as an outsider:
+
+```bash
+API_URL=http://localhost:8000 python3 -m pytest tests/test_access_control.py
+```
+
+## Operators
+
+Password reset emails need the `MAIL_*` settings. To make someone a platform admin
+(cache tools, system metrics, changing an organization's plan):
+
+```sql
+UPDATE users SET role = 'platform_admin' WHERE email = 'you@example.com';
 ```
 
 ## How it fits together

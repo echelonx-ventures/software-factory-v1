@@ -11,6 +11,8 @@ const ENDPOINTS: Record<string, string> = {
   login: "/auth/login",
   mfa: "/auth/login/mfa",
   signup: "/auth/register",
+  forgot: "/auth/password/forgot",
+  reset: "/auth/password/reset",
 };
 
 /** Signs in or up. Tokens stay in httpOnly cookies; the page only gets the user. */
@@ -50,6 +52,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         data: { mfa_required: true, pending_token: result.data.pending_token },
       });
+    }
+    if (!result.data.access_token) {
+      return NextResponse.json({ data: { message: result.data.message } });
     }
     const response = NextResponse.json({ data: { user: result.data.user } });
     setSession(response, result.data);

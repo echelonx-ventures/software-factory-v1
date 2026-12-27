@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import get_current_user
 from core.database import get_db_session
 from core.billing import get_monthly_usage, TIER_QUOTAS, TIER_COSTS
-from core.rbac import get_default_org_id, verify_org_access
+from core.rbac import get_default_org_id, verify_org_access, require_platform_admin
 
 logger = structlog.get_logger("dashboard_api_v1")
 
@@ -369,7 +369,7 @@ async def dashboard_quota_v1(
 @router.get("/metrics", response_model=SystemMetrics)
 async def dashboard_metrics_v1(
     session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_platform_admin),
 ) -> SystemMetrics:
     """
     Get system-level metrics.
@@ -377,7 +377,6 @@ async def dashboard_metrics_v1(
     Returns queue depth, worker count, error rates, and aggregate
     build statistics across the system.
     """
-    user_id = user["user_id"]
 
     queue_depth = 0
     worker_count = 0

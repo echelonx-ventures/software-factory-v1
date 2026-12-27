@@ -87,11 +87,10 @@ export default function LoginPage() {
           )}
           <div>
             <label htmlFor="mfa" className="block text-sm font-medium text-zinc-300 mb-1.5">
-              Code from your authenticator app
+              Code from your authenticator app, or a recovery code
             </label>
             <input
               id="mfa"
-              inputMode="numeric"
               autoComplete="one-time-code"
               autoFocus
               required
@@ -176,6 +175,12 @@ export default function LoginPage() {
           </button>
         </form>
         )}
+
+        <p className="text-center text-sm">
+          <Link href="/forgot-password" className="text-sky-400 hover:text-sky-300">
+            Forgot your password?
+          </Link>
+        </p>
 
         <p className="text-center text-sm text-zinc-500">
           Don&apos;t have an account?{" "}

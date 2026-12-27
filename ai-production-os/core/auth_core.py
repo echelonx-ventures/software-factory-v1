@@ -106,7 +106,7 @@ def verify_token(token: str, expected_type: str = "access") -> dict:
 # Refresh tokens (7 days) with rotation
 # ---------------------------------------------------------------------------
 
-def _hash_token(token: str) -> str:
+def hash_token(token: str) -> str:
     """SHA-256 hash of a token for safe DB storage."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -126,7 +126,7 @@ def create_refresh_token(user_id: str) -> tuple[str, dict]:
 
     record = {
         "user_id": user_id,
-        "token_hash": _hash_token(raw_token),
+        "token_hash": hash_token(raw_token),
         "jti": jti,
         "expires_at": expires_at,
     }
@@ -153,7 +153,7 @@ def refresh_access_token(
     Raises:
         JWTError: If the provided refresh token does not match the stored hash.
     """
-    provided_hash = _hash_token(refresh_token)
+    provided_hash = hash_token(refresh_token)
     if provided_hash != old_record["token_hash"]:
         raise JWTError("Refresh token hash mismatch — possible token reuse detected")
 

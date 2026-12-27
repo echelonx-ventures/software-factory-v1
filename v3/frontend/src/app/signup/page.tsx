@@ -7,19 +7,13 @@ import { z } from "zod";
 import { ApiError, errorMessage, signup } from "@/lib/api";
 import { Loader2, Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
+import { passwordSchema } from "@/lib/password";
 
 const signupSchema = z
   .object({
     name: z.string().min(2, "Name must be at least 2 characters"),
     email: z.string().email("Invalid email address"),
-    // The server also rejects common passwords and runs such as 123 or aaaa
-    password: z
-      .string()
-      .min(12, "Use at least 12 characters")
-      .regex(/[A-Z]/, "Add an uppercase letter")
-      .regex(/[a-z]/, "Add a lowercase letter")
-      .regex(/[0-9]/, "Add a number")
-      .regex(/[^A-Za-z0-9\s]/, "Add a symbol, such as ! or #"),
+    password: passwordSchema,
     confirmPassword: z.string(),
   })
   .refine((data) => data.password === data.confirmPassword, {

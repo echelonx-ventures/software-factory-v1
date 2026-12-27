@@ -49,7 +49,8 @@ jobs:
       - name: Build Docker images
         run: |
           cd ai-production-os
-          sed "s/^JWT_SECRET_KEY=$/JWT_SECRET_KEY=$(openssl rand -hex 32)/" .env.example > .env
+          sed -e "s|^JWT_SECRET_KEY=$|JWT_SECRET_KEY=$(openssl rand -hex 32)|" \
+              -e "s|^PII_ENCRYPTION_KEY=$|PII_ENCRYPTION_KEY=$(openssl rand -base64 32)|" .env.example > .env
           docker compose build
 
       - name: Validate docker-compose config

@@ -43,6 +43,7 @@ from api.auth_endpoints import router as auth_router
 from api.compliance import router as compliance_router
 from api.cookies import router as cookies_router
 from core.billing_middleware import BillingMiddleware
+from core.rbac import require_platform_admin
 from core.http_cache import HTTPCacheMiddleware
 from api.gateway_middleware import GatewayMiddleware
 
@@ -529,7 +530,7 @@ def analyze(request: Request, req: AnalyzeReq, user: dict = Depends(get_current_
 @app.post("/schedule")
 
 @limiter.limit("5/minute")
-def schedule(request: Request, req: ScheduleReq, user: dict = Depends(get_current_user)):
+def schedule(request: Request, req: ScheduleReq, user: dict = Depends(require_platform_admin)):
 
     jid = str(uuid.uuid4())[:8]
 
@@ -576,7 +577,7 @@ def schedule(request: Request, req: ScheduleReq, user: dict = Depends(get_curren
 @app.get("/queue")
 
 @limiter.limit("20/minute")
-def queue(request: Request, user: dict = Depends(get_current_user)):
+def queue(request: Request, user: dict = Depends(require_platform_admin)):
 
     out = []
 

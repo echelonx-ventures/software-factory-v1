@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
+from core.rbac import require_platform_admin, verify_org_access
 from core.billing import get_monthly_usage, get_monthly_cost, TIER_COSTS, TIER_QUOTAS
 
 router = APIRouter(prefix="/billing", tags=["v1-billing"])
@@ -132,6 +133,7 @@ async def billing_usage_v1(
     Returns builds, tokens, API requests, and total cost
     for the current billing period.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="viewer")
     usage = await get_monthly_usage(session, org_id)
     return UsageSummaryResponse(
         org_id=org_id,
@@ -155,6 +157,7 @@ async def billing_invoices_v1(
 
     Returns recent invoices with amounts, periods, and status.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="admin")
     result = await session.execute(
         text(
             "SELECT id, amount, currency, period_start, period_end, status, invoice_url, created_at "
@@ -190,6 +193,7 @@ async def billing_invoice_detail_v1(
 
     Returns the full invoice including line items and payment status.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="admin")
     result = await session.execute(
         text(
             "SELECT id, amount, currency, period_start, period_end, status, invoice_url, created_at "
@@ -239,6 +243,7 @@ async def billing_payments_v1(
 
     Returns recent payments with amounts, methods, and status.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="admin")
     result = await session.execute(
         text(
             "SELECT id, amount, currency, payment_method, status, created_at "
@@ -271,6 +276,7 @@ async def billing_plan_v1(
 
     Returns the plan name, monthly cost, and current quota limits.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="viewer")
     plan_result = await session.execute(
         text("SELECT plan FROM organizations WHERE id = :oid"),
         {"oid": org_id},
@@ -289,14 +295,16 @@ async def billing_plan_v1(
 async def billing_change_plan_v1(
     req: ChangePlanRequest,
     session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_platform_admin),
     org_id: str = Query(..., description="Organization ID"),
 ):
     """
-    Change the organization's subscription plan.
+    Change an organization's subscription plan. Platform admins only.
+
+    Customers cannot change plans themselves until payments exist: a plan must
+    not be granted without being paid for.
 
     Available plans: starter ($199/mo), growth ($999/mo), pro ($2999/mo), enterprise ($10000/mo).
-    Plan changes take effect immediately with prorated billing.
     """
     valid_plans = list(TIER_COSTS.keys())
     if req.plan not in valid_plans:
@@ -331,6 +339,7 @@ async def billing_available_plans_v1(
     Returns all available plans with their costs and quotas,
     marking the current plan.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="viewer")
     plan_result = await session.execute(
         text("SELECT plan FROM organizations WHERE id = :oid"),
         {"oid": org_id},

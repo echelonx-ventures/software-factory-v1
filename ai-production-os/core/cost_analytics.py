@@ -45,6 +45,12 @@ MODEL_PRICING: Dict[str, Dict[str, float]] = {
 DEFAULT_PRICING = {"prompt": 0.0003, "completion": 0.0006}
 
 # Average tokens per build module (rough estimates)
+# Runs in projects of the organizations a user belongs to
+_VISIBLE_RUNS = (
+    "project_id IN (SELECT p.id FROM projects p "
+    "JOIN org_members om ON om.org_id = p.org_id WHERE om.user_id = :uid) "
+)
+
 MODULE_TOKEN_ESTIMATES: Dict[str, Dict[str, int]] = {
     "planner": {"prompt": 5000, "completion": 3000},
     "database": {"prompt": 8000, "completion": 6000},
@@ -236,7 +242,7 @@ async def get_org_monthly_cost(org_id: str, session: AsyncSession) -> Dict[str, 
 # Cost by Module
 # ============================================================================
 
-async def get_cost_by_module(session: AsyncSession) -> Dict[str, Any]:
+async def get_cost_by_module(session: AsyncSession, user_id: str) -> Dict[str, Any]:
     """Which modules cost the most overall."""
     result = await session.execute(
         text(
@@ -244,9 +250,10 @@ async def get_cost_by_module(session: AsyncSession) -> Dict[str, Any]:
             "COALESCE(SUM(cost_estimate), 0) as total_cost, "
             "AVG(runtime_ms) as avg_runtime_ms "
             "FROM agent_runs "
-            "WHERE module_key IS NOT NULL "
+            "WHERE module_key IS NOT NULL AND " + _VISIBLE_RUNS +
             "GROUP BY module_key ORDER BY total_cost DESC"
-        )
+        ),
+        {"uid": user_id},
     )
     rows = result.fetchall()
 
@@ -269,7 +276,7 @@ async def get_cost_by_module(session: AsyncSession) -> Dict[str, Any]:
 # Cost by Model
 # ============================================================================
 
-async def get_cost_by_model(session: AsyncSession) -> Dict[str, Any]:
+async def get_cost_by_model(session: AsyncSession, user_id: str) -> Dict[str, Any]:
     """Which models cost the most overall."""
     result = await session.execute(
         text(
@@ -279,9 +286,10 @@ async def get_cost_by_model(session: AsyncSession) -> Dict[str, Any]:
             "COALESCE(SUM(cost_estimate), 0) as total_cost, "
             "AVG(runtime_ms) as avg_runtime_ms "
             "FROM agent_runs "
-            "WHERE model_name IS NOT NULL "
+            "WHERE model_name IS NOT NULL AND " + _VISIBLE_RUNS +
             "GROUP BY model_name ORDER BY total_cost DESC"
-        )
+        ),
+        {"uid": user_id},
     )
     rows = result.fetchall()
 

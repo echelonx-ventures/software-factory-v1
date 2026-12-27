@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
+from core.rbac import verify_org_access, verify_project_access
 from core.cost_analytics import (
     get_build_cost,
     get_project_cost_trend,
@@ -79,6 +80,7 @@ async def api_build_cost_v1(
     Returns the total cost incurred for building a specific project,
     including a breakdown by module.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
     return await get_build_cost(project_id, session)
 
 
@@ -94,6 +96,7 @@ async def api_project_cost_trend_v1(
     Returns a time series of costs incurred for a project,
     useful for understanding cost accumulation during the build process.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
     return await get_project_cost_trend(project_id, session)
 
 
@@ -109,6 +112,7 @@ async def api_org_monthly_cost_v1(
     Returns the organization's total cost for the current billing
     month, including subscription and usage costs.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="viewer")
     return await get_org_monthly_cost(org_id, session)
 
 
@@ -118,12 +122,12 @@ async def api_cost_by_module_v1(
     user: dict = Depends(get_current_user),
 ):
     """
-    Get cost breakdown by module across all projects.
+    Get cost breakdown by module across the caller's projects.
 
     Returns the total cost attributed to each build module
     (planning, frontend, backend, database, qa, etc.)
     """
-    return await get_cost_by_module(session)
+    return await get_cost_by_module(session, user["user_id"])
 
 
 @router.get("/models")
@@ -132,12 +136,12 @@ async def api_cost_by_model_v1(
     user: dict = Depends(get_current_user),
 ):
     """
-    Get cost breakdown by model across all projects.
+    Get cost breakdown by model across the caller's projects.
 
     Returns the total cost attributed to each AI model used
     during the build process.
     """
-    return await get_cost_by_model(session)
+    return await get_cost_by_model(session, user["user_id"])
 
 
 @router.post("/estimate")

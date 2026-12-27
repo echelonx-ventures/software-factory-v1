@@ -120,6 +120,12 @@ export const verifyMfa = (pending_token: string, totp_code: string) =>
 export const signup = (email: string, password: string, full_name: string) =>
   auth<{ user: User }>("signup", { email, password, full_name });
 
+export const requestPasswordReset = (email: string) =>
+  auth<{ message: string }>("forgot", { email });
+
+export const resetPassword = (token: string, new_password: string) =>
+  auth<{ message: string }>("reset", { token, new_password });
+
 export const logout = () => auth<void>("logout");
 
 export const getMe = () => api<User>("/auth/me");

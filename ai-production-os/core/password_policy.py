@@ -230,25 +230,24 @@ async def record_failed_login(db: AsyncSession, user_id: str) -> int:
     from sqlalchemy import update
     from core.models import User
 
+    # Counted in the database so that parallel guesses can't share one attempt
     result = await db.execute(
-        select(text("failed_login_attempts"))
-        .select_from(text("users"))
-        .where(text("id = :uid")),
-        {"uid": user_id},
-    )
-    current_attempts = result.scalar() or 0
-    new_attempts = current_attempts + 1
-
-    updates = {"failed_login_attempts": new_attempts}
-    if new_attempts >= LOCKOUT_ATTEMPTS:
-        updates["locked_until"] = datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_DURATION_MIN)
-
-    await db.execute(
         update(User)
         .where(User.id == uuid.UUID(user_id))
-        .values(**updates)
+        .values(failed_login_attempts=User.failed_login_attempts + 1)
+        .returning(User.failed_login_attempts)
         .execution_options(synchronize_session=False)
     )
+    new_attempts = result.scalar_one()
+    if new_attempts >= LOCKOUT_ATTEMPTS:
+        await db.execute(
+            update(User)
+            .where(User.id == uuid.UUID(user_id))
+            .values(
+                locked_until=datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_DURATION_MIN)
+            )
+            .execution_options(synchronize_session=False)
+        )
     return new_attempts
 
 

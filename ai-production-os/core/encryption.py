@@ -212,7 +212,9 @@ class EncryptedType(TypeDecorator):
         self, value: Optional[str], dialect: Dialect
     ) -> Optional[str]:
         """Decrypt the value after reading from the database."""
-        return decrypt_pii(value) if value else None
+        if not value or ":" not in value:
+            return value  # written before this column was encrypted
+        return decrypt_pii(value)
 
     def process_literal_param(
         self, value: Optional[str], dialect: Dialect

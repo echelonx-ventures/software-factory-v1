@@ -19,6 +19,7 @@ from fastapi import Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import get_current_user
 from core.database import get_db_session
 from core.billing import check_quota
 
@@ -69,6 +70,50 @@ async def get_user_org_role(
     )
     row = result.fetchone()
     return row[0] if row else None
+
+
+async def require_platform_admin(
+    user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """
+    FastAPI dependency for operator-only routes.
+
+    The role is granted directly in the database and read on every request:
+    UPDATE users SET role = 'platform_admin' WHERE email = '...';
+    """
+    role = (
+        await session.execute(
+            text("SELECT role FROM users WHERE id = :uid AND status = 'active'"),
+            {"uid": uuid.UUID(user["user_id"])},
+        )
+    ).scalar()
+    if role != "platform_admin":
+        raise HTTPException(status_code=403, detail="Access denied: platform admins only")
+    return user
+
+
+async def verify_can_manage_member(
+    session: AsyncSession,
+    user_id: str,
+    org_id: str,
+    *,
+    target_user_id: Optional[str] = None,
+    new_role: Optional[str] = None,
+) -> None:
+    """
+    Check that a user may change an organization's membership.
+
+    Needs the admin role, and nobody can grant a role above their own or
+    change a member who outranks them. Raises HTTPException(403) otherwise.
+    """
+    role = await verify_org_access(session, user_id, org_id, minimum_role="admin")
+    if new_role is not None and not _meets_minimum(role, new_role):
+        raise HTTPException(status_code=403, detail="You cannot grant a role above your own")
+    if target_user_id is not None:
+        target_role = await get_user_org_role(session, org_id, target_user_id)
+        if target_role is not None and not _meets_minimum(role, target_role):
+            raise HTTPException(status_code=403, detail="You cannot change a member above your role")
 
 
 async def get_default_org_id(session: AsyncSession, user_id: str) -> Optional[str]:

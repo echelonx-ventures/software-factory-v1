@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
+from core.rbac import verify_can_manage_member, verify_org_access, verify_project_access
 from core.teams import (
     create_org,
     add_member,
@@ -49,12 +50,11 @@ class CreateOrgRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=256, description="Organization name")
     slug: str = Field(..., min_length=1, max_length=128, description="URL-friendly slug")
-    plan: str = Field("starter", description="Billing plan: starter, growth, pro, enterprise")
 
     model_config = {
         "json_schema_extra": {
             "examples": [
-                {"name": "Acme Corp", "slug": "acme-corp", "plan": "growth"}
+                {"name": "Acme Corp", "slug": "acme-corp"}
             ]
         }
     }
@@ -121,14 +121,13 @@ async def create_org_v1(
             name=req.name,
             slug=req.slug,
             owner_user_id=user["user_id"],
-            plan=req.plan,
         )
         return {
             "ok": True,
             "org_id": org_id,
             "name": req.name,
             "slug": req.slug,
-            "plan": req.plan,
+            "plan": "starter",
         }
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -145,6 +144,7 @@ async def list_org_members_v1(
 
     Returns user details, roles, and join dates for all org members.
     """
+    await verify_org_access(session, user["user_id"], org_id, minimum_role="viewer")
     try:
         members = await list_members(session, org_id)
         return [
@@ -179,6 +179,7 @@ async def add_org_member_v1(
             status_code=400,
             detail=f"Invalid role '{req.role}'. Must be one of: {', '.join(sorted(VALID_ROLES))}",
         )
+    await verify_can_manage_member(session, user["user_id"], org_id, new_role=req.role)
     try:
         membership_id = await add_member(
             session,
@@ -205,6 +206,8 @@ async def remove_org_member_v1(
     Cannot remove the last owner. The requester must have admin
     or owner role.
     """
+    if user_id != user["user_id"]:  # anyone may leave
+        await verify_can_manage_member(session, user["user_id"], org_id, target_user_id=user_id)
     try:
         await remove_member(
             session,
@@ -236,6 +239,9 @@ async def update_member_role_v1(
             status_code=400,
             detail=f"Invalid role '{req.role}'. Must be one of: {', '.join(sorted(VALID_ROLES))}",
         )
+    await verify_can_manage_member(
+        session, user["user_id"], org_id, target_user_id=user_id, new_role=req.role
+    )
     try:
         await update_role(
             session,
@@ -267,6 +273,7 @@ async def share_project_v1(
             status_code=400,
             detail=f"Invalid permission '{req.permission}'. Must be one of: {', '.join(sorted(PERMISSION_LEVELS))}",
         )
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="admin")
     try:
         await share_project(
             session,
@@ -291,6 +298,7 @@ async def unshare_project_v1(
 
     Removes the shared access permissions for the specified user.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="admin")
     try:
         await unshare_project(
             session,
