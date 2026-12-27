@@ -84,6 +84,13 @@ export default async function LandingPage() {
       )}
 
       <footer className="border-t border-zinc-800 py-10 text-center text-sm text-zinc-500 space-y-2">
+        {site.legal_published && (
+          <nav aria-label="Legal" className="flex justify-center gap-6">
+            <Link href="/terms" className="hover:text-zinc-300">Terms</Link>
+            <Link href="/privacy" className="hover:text-zinc-300">Privacy</Link>
+            <Link href="/refunds" className="hover:text-zinc-300">Refunds</Link>
+          </nav>
+        )}
         {site.support_email && (
           <p>
             <a href={`mailto:${site.support_email}`} className="hover:text-zinc-300">

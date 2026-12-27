@@ -177,6 +177,35 @@ services:
           cpus: '1.0'
           memory: 512M
 
+  # Daily encrypted backups in ./backups, and in the storage set up in the admin panel
+  backup:
+    build:
+      context: .
+      dockerfile: backup/Dockerfile
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?PII_ENCRYPTION_KEY is required}
+    volumes:
+      - builds:/data
+      - ./backups:/backups
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - default
+      - internal
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
   # Test-runs AI-generated code. It exits after every run so that Docker starts
   # it again clean. Keep it off every network but its own, and give it no secrets.
   sandbox:

@@ -18,15 +18,49 @@ administrator, and everything else is configured on the website under **Admin**:
   AI or email providers and the next one takes over when one fails.
 - **Plans**: prices, monthly limits and what the home page shows.
 - **Payments**: confirm payments made outside the website, such as bank transfers.
-- **Settings**: site name and texts, sign-up, security rules, build options, rate limits.
+- **Settings**: site name and texts, legal pages, sign-up, security rules, build options, backups, rate limits.
+- **Backups**: see the daily backups, or make one now.
 - **Organizations**: move a customer to another plan.
 
 Builds start working once one AI provider is added. Credentials are encrypted with
 `PII_ENCRYPTION_KEY` and never shown again; keep a safe copy of `.env`.
 
-Add `-f docker-compose.yml -f docker-compose.prod.yml` for the hardened settings, and
-`--profile monitoring` for Prometheus, Loki and Grafana. Serve the site over HTTPS in
-production: browsers don't send its login cookies over plain HTTP, except on localhost.
+Add `--profile monitoring` for Prometheus, Loki and Grafana.
+
+## Put it on a server
+
+You need a Linux server with Docker, and a domain whose DNS record points to the server. Ports
+80 and 443 must be open. Then, in this folder on the server:
+
+```bash
+./scripts/setup.sh example.com  # your domain; also turns on the hardened settings
+docker compose up -d --build
+```
+
+The site is at https://example.com, with a certificate that is fetched and renewed automatically.
+Copy `.env` somewhere safe, off the server: backups and saved credentials can't be opened without it.
+
+To back up and then install the latest version:
+
+```bash
+./scripts/update.sh
+```
+
+## Backups
+
+Every day the `backup` service writes the database and the generated apps to `backups/`, encrypted
+with a key derived from `PII_ENCRYPTION_KEY`, and checks that the file can be read back. Add a backup
+storage under **Admin > Providers** to keep copies off the server. Administrators get an email when a
+backup has a problem.
+
+To restore one, here or on a new server that has the old `.env`:
+
+```bash
+./scripts/restore.sh backup-20270101T020000Z.sfb
+```
+
+Put a file from the backup storage in `backups/` first. The database from before the restore is kept
+under another name. Restore a backup on a test machine now and then to be sure of the steps.
 
 ## Check it
 
@@ -40,7 +74,8 @@ it through the admin API, and buy plans, all with simulated providers:
 
 ```bash
 API_URL=http://localhost:8000 SETUP_CODE=... python3 -m pytest \
-    tests/test_access_control.py tests/test_platform_config.py tests/test_payments.py
+    tests/test_access_control.py tests/test_platform_config.py tests/test_payments.py \
+    tests/test_backup_archive.py
 ```
 
 ## How it fits together
@@ -51,6 +86,8 @@ API_URL=http://localhost:8000 SETUP_CODE=... python3 -m pytest \
 | `api` | `main.py`, `api/`, `core/` | Accounts, projects, quotas, admin panel; queues builds (`core/builds.py`) |
 | `worker` | `../workers` | Generates, checks and packages apps (`project_builder.py`) |
 | `sandbox` | `../workers/sandbox` | Test-runs generated code with no secrets or network, then restarts clean |
+| `backup` | `backup/` | Daily encrypted backups, copies to S3-compatible storage, restore |
+| `caddy` | `deploy/Caddyfile` | HTTPS, on servers set up with a domain |
 | shared | `platform_config/` | Provider types and settings (`catalog.py`), and the clients that use them |
 | `migrate` | `migrations/` | Applies new database migrations on each start |
 

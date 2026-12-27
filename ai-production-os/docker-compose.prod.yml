@@ -66,6 +66,14 @@ services:
     environment:
       DEBUG: "false"
 
+  backup:
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: always
+
   prometheus:
     deploy:
       resources:

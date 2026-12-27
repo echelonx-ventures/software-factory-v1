@@ -81,7 +81,7 @@ jobs:
         # Any skipped test means the setup above is broken, so it fails the job
         run: |
           python -m pytest tests/test_access_control.py tests/test_platform_config.py tests/test_payments.py \
-            -q -rs | tee "$RUNNER_TEMP/tests.txt"
+            tests/test_backup_archive.py -q -rs | tee "$RUNNER_TEMP/tests.txt"
           ! grep -qE "[0-9]+ skipped" "$RUNNER_TEMP/tests.txt"
         env:
           API_URL: http://localhost:8000
@@ -116,18 +116,26 @@ jobs:
       run:
         shell: bash # fails when any command in a pipe fails
         working-directory: ai-production-os
-    env:
-      COMPOSE_FILE: docker-compose.yml:docker-compose.prod.yml
     steps:
       - uses: actions/checkout@v6
-      - run: ./scripts/setup.sh > /dev/null # its output includes the setup code
+      - run: ./scripts/setup.sh localhost > /dev/null # its output includes the setup code
       - run: docker compose --profile monitoring config --quiet
       - run: docker compose up -d --build
       - name: Open the website
         run: |
           curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
-            http://localhost:3000/ | grep "Get started" > /dev/null
+            --insecure https://localhost/ | grep "Get started" > /dev/null
           test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q worker)")" != unhealthy
+      - name: Lose the data and restore it from a backup
+        run: |
+          sql() { docker compose exec -T postgres psql -U postgres -d ai_os -Atc "$1"; }
+          sql "INSERT INTO platform_settings (key, value) VALUES ('site_name', '\"Restored site\"')"
+          docker compose exec -T backup python3 /app/backup.py now
+          file=$(ls backups | sort | tail -1)
+          docker compose down --volumes
+          ./scripts/restore.sh "$file" --yes
+          curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors \
+            --insecure https://localhost/ | grep "Restored site" > /dev/null
       - name: Show the logs
         if: failure()
         run: docker compose ps -a; docker compose logs --tail 100

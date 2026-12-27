@@ -311,3 +311,18 @@ export interface ManualPayment {
 export const listManualPayments = () => api<ManualPayment[]>("/admin/manual-payments");
 export const recordManualPayment = (id: string) =>
   api<ManualPayment[]>(`/admin/manual-payments/${id}/record`, "POST");
+
+export interface Backup {
+  id: string;
+  status: "requested" | "running" | "done" | "failed";
+  file_name: string | null;
+  size: number | null;
+  /** Names of the storage providers that have a copy. */
+  copies: string[];
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export const listBackups = () => api<Backup[]>("/admin/backups");
+export const requestBackup = () => api<Backup[]>("/admin/backups", "POST");

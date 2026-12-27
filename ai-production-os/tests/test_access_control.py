@@ -30,7 +30,7 @@ PUBLIC = {
     "/", "/health", "/metrics", "/docs", "/redoc", "/developers", "/openapi.json", "/api/version",
     "/auth/register", "/auth/login", "/auth/login/mfa", "/auth/refresh",
     "/auth/password/forgot", "/auth/password/reset",
-    "/auth/oauth/{provider_id}/start", "/auth/oauth/{provider_id}/finish", "/site",
+    "/auth/oauth/{provider_id}/start", "/auth/oauth/{provider_id}/finish", "/site", "/site/legal/{page}",
     "/payments/webhook/{provider_id}",
     "/auth/saml/metadata", "/auth/saml/acs",
 }

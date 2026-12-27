@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from platform_config import legal
+
 Field = Dict[str, Any]
 
 
@@ -199,6 +201,33 @@ PROVIDER_KINDS: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    "backup": {
+        "label": "Backup storage",
+        "help": "Keeps a copy of every backup away from this server, so that losing the server does not lose your "
+                "data. Every enabled one gets a copy. Files are encrypted before they are sent.",
+        "types": {
+            "s3": {
+                "label": "S3-compatible storage",
+                "help": "Works with Amazon S3, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, MinIO and others. "
+                        "Create a private bucket and an access key that can only use that bucket.",
+                "presets": [
+                    {"label": "Amazon S3", "values": {"endpoint": "https://s3.us-east-1.amazonaws.com", "region": "us-east-1"}},
+                    {"label": "Cloudflare R2", "values": {"endpoint": "https://ACCOUNT_ID.r2.cloudflarestorage.com", "region": "auto"}},
+                    {"label": "Backblaze B2", "values": {"endpoint": "https://s3.us-west-004.backblazeb2.com", "region": "us-west-004"}},
+                ],
+                "fields": [
+                    _field("endpoint", "Storage address", "url", required=True, destination=True,
+                           help="Without the bucket name."),
+                    _field("region", "Region", required=True, default="us-east-1"),
+                    _field("bucket", "Bucket", required=True, destination=True),
+                    _field("folder", "Folder in the bucket",
+                           help="Use a different folder for each website: old backups in it are deleted."),
+                    _field("access_key_id", "Access key ID", required=True),
+                    _field("secret_access_key", "Secret access key", "secret", required=True),
+                ],
+            },
+        },
+    },
 }
 
 SETTING_GROUPS: List[Dict[str, Any]] = [
@@ -213,6 +242,20 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
             _field("public_url", "Address of this website", "url",
                    help="Used for links in emails and for sign-in providers, for example https://example.com"),
             _field("support_email", "Support email", "email", help="Shown to customers who need help or another plan."),
+        ],
+    },
+    {
+        "label": "Legal pages",
+        "fields": [
+            _field("legal_published", "Show the terms, privacy and refund pages", "boolean", default=False,
+                   help="The texts below are drafts. Have a lawyer check them for your business before you turn this "
+                        "on. In the texts, a line starting with ## is a heading and - is a list item."),
+            _field("business_name", "Legal name of your business"),
+            _field("business_address", "Business address"),
+            _field("governing_law", "Country or state whose law applies"),
+            _field("terms_text", "Terms of service", "longtext", required=True, default=legal.TERMS),
+            _field("privacy_text", "Privacy policy", "longtext", required=True, default=legal.PRIVACY),
+            _field("refund_text", "Refund policy", "longtext", required=True, default=legal.REFUNDS),
         ],
     },
     {
@@ -243,6 +286,14 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
         ],
     },
     {
+        "label": "Backups",
+        "fields": [
+            _field("backup_hour", "Hour of the daily backup (0 to 23, UTC)", "integer", default=2, min=0, max=23, required=True),
+            _field("backup_keep_days", "Days to keep backups", "integer", default=14, min=1, max=3650, required=True,
+                   help="The newest backup is always kept."),
+        ],
+    },
+    {
         "label": "Limits",
         "fields": [
             _field("requests_per_minute", "Requests per person per minute", "integer", default=240, min=60, max=100000, required=True),
@@ -253,6 +304,15 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
 
 SETTINGS: Dict[str, Field] = {f["key"]: f for group in SETTING_GROUPS for f in group["fields"]}
 SETTING_DEFAULTS: Dict[str, Any] = {key: f["default"] for key, f in SETTINGS.items()}
+
+
+def check_settings(values: Dict[str, Any]) -> None:
+    """Rules that involve several settings. Raises ValueError."""
+    if values["legal_published"]:
+        needed = ("business_name", "business_address", "governing_law", "support_email")
+        missing = [SETTINGS[key]["label"] for key in needed if not values[key]]
+        if missing:
+            raise ValueError(f"Before showing the legal pages, fill in: {', '.join(missing)}")
 
 
 def provider_fields(kind: str, type_: str) -> List[Field]:
@@ -286,7 +346,7 @@ def clean_value(field: Field, value: Any) -> Any:
             allowed = f"between {low} and {high}" if high is not None else f"{low} or more"
             raise ValueError(f"{label} must be {allowed}")
         return number
-    if not isinstance(value, str) or len(value) > 10_000:
+    if not isinstance(value, str) or len(value) > 50_000:
         raise ValueError(f"{label} is not valid")
     if kind != "longtext" and re.search(r"[\r\n\x00]", value):
         raise ValueError(f"{label} must be a single line")
