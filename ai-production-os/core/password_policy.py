@@ -20,6 +20,7 @@ Environment variables:
 from __future__ import annotations
 
 import os
+import uuid
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -85,7 +86,7 @@ def validate_password_strength(password: str) -> list[str]:
         violations.append("Password must contain at least one lowercase letter")
     if not re.search(r"[0-9]", password):
         violations.append("Password must contain at least one digit")
-    if not re.search(r"[!@#$%^&*(),.?\":{}|<>~`\-_=+\[\]\\;'", password):
+    if not re.search(r"[!@#$%^&*(),.?\":{}|<>~`\-_=+\[\]\\;']", password):
         violations.append("Password must contain at least one special character")
 
     # Common password check
@@ -227,6 +228,7 @@ async def record_failed_login(db: AsyncSession, user_id: str) -> int:
         The new failed attempt count.
     """
     from sqlalchemy import update
+    from core.models import User
 
     result = await db.execute(
         select(text("failed_login_attempts"))
@@ -242,10 +244,10 @@ async def record_failed_login(db: AsyncSession, user_id: str) -> int:
         updates["locked_until"] = datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_DURATION_MIN)
 
     await db.execute(
-        update(text("users"))
-        .where(text("id = :uid"))
-        .values(**updates),
-        {"uid": user_id},
+        update(User)
+        .where(User.id == uuid.UUID(user_id))
+        .values(**updates)
+        .execution_options(synchronize_session=False)
     )
     return new_attempts
 
@@ -257,12 +259,13 @@ async def reset_failed_logins(db: AsyncSession, user_id: str) -> None:
     Called after a successful login.
     """
     from sqlalchemy import update
+    from core.models import User
 
     await db.execute(
-        update(text("users"))
-        .where(text("id = :uid"))
-        .values(failed_login_attempts=0, locked_until=None),
-        {"uid": user_id},
+        update(User)
+        .where(User.id == uuid.UUID(user_id))
+        .values(failed_login_attempts=0, locked_until=None)
+        .execution_options(synchronize_session=False)
     )
 
 

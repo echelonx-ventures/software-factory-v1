@@ -4,7 +4,6 @@ import Link from "next/link";
 import {
   FolderOpen,
   Clock,
-  DollarSign,
   CheckCircle,
   AlertTriangle,
   Loader2,
@@ -16,12 +15,11 @@ interface ProjectCardProps {
   name: string;
   status: string;
   createdAt: string;
-  cost: number;
-  moduleCount?: number;
 }
 
 const statusConfig: Record<string, { color: string; icon: React.ElementType; label: string }> = {
-  completed: { color: "text-green-400", icon: CheckCircle, label: "Completed" },
+  draft: { color: "text-zinc-400", icon: FolderOpen, label: "Not built" },
+  done: { color: "text-green-400", icon: CheckCircle, label: "Ready" },
   building: { color: "text-blue-400", icon: Loader2, label: "Building" },
   failed: { color: "text-red-400", icon: AlertTriangle, label: "Failed" },
   queued: { color: "text-yellow-400", icon: Pause, label: "Queued" },
@@ -32,8 +30,6 @@ export default function ProjectCard({
   name,
   status,
   createdAt,
-  cost,
-  moduleCount,
 }: ProjectCardProps) {
   const cfg = statusConfig[status] || { color: "text-zinc-400", icon: FolderOpen, label: status };
   const Icon = cfg.icon;
@@ -56,18 +52,8 @@ export default function ProjectCard({
       <div className="flex items-center gap-4 text-xs text-zinc-500">
         <span className="flex items-center gap-1">
           <Clock className="w-3 h-3" />
-          {createdAt}
+          {new Date(createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
         </span>
-        <span className="flex items-center gap-1">
-          <DollarSign className="w-3 h-3" />
-          ${cost?.toFixed(2) || "0.00"}
-        </span>
-        {moduleCount !== undefined && (
-          <span className="flex items-center gap-1">
-            <FolderOpen className="w-3 h-3" />
-            {moduleCount} modules
-          </span>
-        )}
       </div>
     </Link>
   );

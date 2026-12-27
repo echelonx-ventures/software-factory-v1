@@ -1,61 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  ACCESS_COOKIE,
+  API_URL,
+  clearSession,
+  forwardedFor,
+  setSession,
+} from "@/lib/session";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const ENDPOINTS: Record<string, string> = {
+  login: "/auth/login",
+  mfa: "/auth/login/mfa",
+  signup: "/auth/register",
+};
 
+/** Signs in or up. Tokens stay in httpOnly cookies; the page only gets the user. */
 export async function POST(request: NextRequest) {
+  const { action, ...data } = await request.json().catch(() => ({}));
+
+  if (action === "logout") {
+    const token = request.cookies.get(ACCESS_COOKIE)?.value;
+    if (token) {
+      await fetch(`${API_URL}/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch((error) => console.error("Logout could not reach the API", error));
+    }
+    const response = NextResponse.json({ ok: true });
+    clearSession(response);
+    return response;
+  }
+
+  const endpoint = ENDPOINTS[action];
+  if (!endpoint) {
+    return NextResponse.json({ error: { message: "Invalid action" } }, { status: 400 });
+  }
+
   try {
-    const body = await request.json();
-    const { action, ...data } = body;
-
-    let endpoint = "";
-    switch (action) {
-      case "login":
-        endpoint = "/auth/login";
-        break;
-      case "signup":
-        endpoint = "/auth/signup";
-        break;
-      default:
-        return NextResponse.json(
-          { error: "Invalid action" },
-          { status: 400 }
-        );
-    }
-
-    const response = await fetch(`${API_URL}${endpoint}`, {
+    const upstream = await fetch(`${API_URL}${endpoint}`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json", ...forwardedFor(request.headers) },
       body: JSON.stringify(data),
+      cache: "no-store",
     });
-
-    const result = await response.json();
-
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: result.detail || "Authentication failed" },
-        { status: response.status }
-      );
+    const result = await upstream.json();
+    if (!upstream.ok) {
+      return NextResponse.json({ error: result.error }, { status: upstream.status });
     }
-
-    // Set token in httpOnly cookie
-    const res = NextResponse.json(result);
-    if (result.access_token) {
-      res.cookies.set("sf_token", result.access_token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 60 * 60 * 24 * 7, // 7 days
-        path: "/",
+    if (result.data.mfa_required) {
+      return NextResponse.json({
+        data: { mfa_required: true, pending_token: result.data.pending_token },
       });
     }
-
-    return res;
-  } catch {
+    const response = NextResponse.json({ data: { user: result.data.user } });
+    setSession(response, result.data);
+    return response;
+  } catch (error) {
+    console.error("Authentication request failed", error);
     return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
+      { error: { message: "The service is unavailable. Please try again shortly." } },
+      { status: 502 }
     );
   }
 }

@@ -1,0 +1,4 @@
+*
+!workers
+**/__pycache__
+workers/tests

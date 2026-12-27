@@ -20,13 +20,9 @@ Routes:
 
 from __future__ import annotations
 
-import io
 import json
-import os
 import uuid
-import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import structlog
@@ -38,11 +34,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
-from core.billing import check_quota, record_build
+from core.builds import BUILD_STEPS, build_zip, get_build_status as load_build_status, start_build
 from core.rbac import (
     can_create_project,
     can_delete_project,
+    get_default_org_id,
     can_edit_project,
+    verify_org_access,
     verify_project_access,
 )
 from core.template_engine import apply_template, get_template
@@ -60,25 +58,19 @@ logger = structlog.get_logger("projects_api")
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 # ---------------------------------------------------------------------------
-# Output directory (where build artifacts are stored)
-# ---------------------------------------------------------------------------
-
-OUTPUTS_DIR = Path(os.getenv("OUTPUTS_DIR", "/tmp/ai-os-outputs"))
-
-# ---------------------------------------------------------------------------
 # Request/Response models
 # ---------------------------------------------------------------------------
 
 
 class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
-    prompt: str = Field(..., min_length=1)
-    org_id: str
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    org_id: Optional[str] = None  # defaults to the caller's own organization
     template: Optional[str] = None
     priority: int = Field(default=50, ge=1, le=100)
-    stack_frontend: Optional[str] = "Next.js"
+    stack_frontend: Optional[str] = "HTML/JavaScript"
     stack_backend: Optional[str] = "FastAPI"
-    stack_db: Optional[str] = "PostgreSQL"
+    stack_db: Optional[str] = "SQLite"
     stack_workers: Optional[str] = "Python"
     stack_models: Optional[str] = "Ollama"
     stack_queue: Optional[str] = "Redis"
@@ -94,9 +86,8 @@ class ProjectCreate(BaseModel):
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=200)
-    prompt: Optional[str] = None
+    prompt: Optional[str] = Field(None, min_length=1, max_length=8000)
     priority: Optional[int] = Field(None, ge=1, le=100)
-    status: Optional[str] = None
     stack: Optional[Dict[str, Any]] = None
 
 
@@ -123,12 +114,17 @@ class BuildStatusResponse(BaseModel):
     finished_at: Optional[str] = None
     total_modules: int
     completed_modules: int
+    error: Optional[str] = None
+    modules: List[Dict[str, Any]] = []
+    qa: Optional[Dict[str, Any]] = None
 
 
 class ArtifactResponse(BaseModel):
     id: str
     artifact_type: str
     file_path: str
+    path: str  # location inside the download
+    size: Optional[int] = None
     checksum: Optional[str] = None
     created_at: str
 
@@ -158,9 +154,9 @@ class AuditLogEntry(BaseModel):
 
 def _build_stack(payload: ProjectCreate) -> Dict[str, str]:
     return {
-        "frontend": payload.stack_frontend or "Next.js",
+        "frontend": payload.stack_frontend or "HTML/JavaScript",
         "backend": payload.stack_backend or "FastAPI",
-        "database": payload.stack_db or "PostgreSQL",
+        "database": payload.stack_db or "SQLite",
         "workers": payload.stack_workers or "Python",
         "models": payload.stack_models or "Ollama",
         "queue": payload.stack_queue or "Redis",
@@ -174,17 +170,7 @@ def _build_default_graph(template_name: Optional[str] = None) -> Dict[str, Any]:
         if tpl:
             return {"nodes": tpl["modules"]}
 
-    return {
-        "nodes": [
-            {"seq": 1, "module": "planning", "model": "phi4"},
-            {"seq": 2, "module": "database", "model": "deepseek-coder:6.7b"},
-            {"seq": 3, "module": "backend", "model": "codestral"},
-            {"seq": 4, "module": "frontend", "model": "qwen3-coder-next"},
-            {"seq": 5, "module": "qa", "model": "llama3:8b"},
-            {"seq": 6, "module": "review", "model": "phi4"},
-            {"seq": 7, "module": "release", "model": "phi4"},
-        ]
-    }
+    return {"nodes": [{"seq": i, "module": step} for i, step in enumerate(BUILD_STEPS, 1)]}
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +195,7 @@ async def list_projects(
 
     # If org_id is provided, filter by it
     if org_id:
+        await verify_org_access(session, user_id, org_id, minimum_role="viewer")
         conditions.append("p.org_id = :org_id")
         params["org_id"] = uuid.UUID(org_id)
     else:
@@ -219,6 +206,8 @@ async def list_projects(
     if status:
         conditions.append("p.status = :status")
         params["status"] = status
+    else:
+        conditions.append("p.status <> 'deleted'")
 
     where_clause = " AND ".join(conditions) if conditions else "1=1"
 
@@ -262,6 +251,11 @@ async def create_project(
     user_id = user["user_id"]
 
     # Check permission + quota
+    if payload.org_id is None:
+        payload.org_id = await get_default_org_id(session, user_id)
+        if payload.org_id is None:
+            raise HTTPException(status_code=403, detail="You do not belong to an organization")
+
     if not await can_create_project(session, user_id, payload.org_id):
         raise HTTPException(
             status_code=403,
@@ -403,8 +397,6 @@ async def update_project(
         updates["prompt"] = payload.prompt
     if payload.priority is not None:
         updates["priority"] = payload.priority
-    if payload.status is not None:
-        updates["status"] = payload.status
     if payload.stack is not None:
         updates["stack"] = json.dumps(payload.stack)
 
@@ -535,72 +527,11 @@ async def trigger_build(
     user: dict = Depends(get_current_user),
 ) -> dict:
     """Trigger a rebuild for the project."""
-    user_id = user["user_id"]
-    await verify_project_access(session, user_id, project_id, minimum_role="member")
-
-    # Get project details
-    result = await session.execute(
-        text("SELECT org_id, status FROM projects WHERE id = :pid"),
-        {"pid": uuid.UUID(project_id)},
-    )
-    row = result.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    org_id = str(row[0])
-    current_status = row[1]
-
-    if current_status in ("building",):
-        raise HTTPException(status_code=409, detail="Project is already building")
-
-    # Check build quota
-    quota = await check_quota(session, org_id, resource="builds")
-    if not quota["allowed"]:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Build quota exceeded (used {quota['used']}/{quota['limit']})",
-        )
-
-    # Update status to 'building'
-    await session.execute(
-        text("UPDATE projects SET status = 'building', updated_at = :now WHERE id = :pid"),
-        {"pid": uuid.UUID(project_id), "now": datetime.now(timezone.utc)},
-    )
-
-    # Record build billing event (placeholder - real token cost from worker)
-    await record_build(session, org_id, token_cost=0, build_duration_ms=0, project_id=project_id)
-
-    # Audit log
-    await session.execute(
-        text(
-            "INSERT INTO audit_logs (org_id, user_id, action, resource_type, resource_id, details) "
-            "VALUES (:org_id, :user_id, :action, :resource_type, :resource_id, :details)"
-        ),
-        {
-            "org_id": uuid.UUID(org_id),
-            "user_id": uuid.UUID(user_id),
-            "action": "build_triggered",
-            "resource_type": "project",
-            "resource_id": uuid.UUID(project_id),
-            "details": "{}",
-        },
-    )
-
-    await session.commit()
-
-    # Fire webhook
-    await fire_event(
-        session,
-        "build.started",
-        {"project_id": project_id, "org_id": org_id},
-        org_id=org_id,
-    )
-
-    # Invalidate project detail and dashboard caches
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="member")
+    result = await start_build(session, user["user_id"], project_id)
     invalidate_project_detail(project_id)
     invalidate_dashboard_caches()
-
-    return {"ok": True, "project_id": project_id, "status": "building"}
+    return result
 
 
 @router.get("/{project_id}/status")
@@ -610,54 +541,8 @@ async def get_build_status(
     user: dict = Depends(get_current_user),
 ) -> BuildStatusResponse:
     """Get the current build status and progress."""
-    user_id = user["user_id"]
-    await verify_project_access(session, user_id, project_id, minimum_role="viewer")
-
-    result = await session.execute(
-        text("SELECT status FROM projects WHERE id = :pid"),
-        {"pid": uuid.UUID(project_id)},
-    )
-    row = result.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    status = row[0]
-
-    # Get module progress
-    modules_result = await session.execute(
-        text(
-            "SELECT COUNT(*), COUNT(CASE WHEN status = 'done' THEN 1 END), "
-            "MIN(CASE WHEN status NOT IN ('done', 'failed') THEN module_key END) "
-            "FROM project_modules WHERE project_id = :pid"
-        ),
-        {"pid": uuid.UUID(project_id)},
-    )
-    mod_row = modules_result.fetchone()
-    total = mod_row[0] if mod_row else 0
-    completed = mod_row[1] if mod_row else 0
-    current = mod_row[2]
-
-    progress = (completed / total * 100) if total > 0 else 0.0
-
-    # Get timestamps from agent_runs
-    runs_result = await session.execute(
-        text(
-            "SELECT MIN(created_at), MAX(created_at) FROM agent_runs WHERE project_id = :pid"
-        ),
-        {"pid": uuid.UUID(project_id)},
-    )
-    run_row = runs_result.fetchone()
-
-    return BuildStatusResponse(
-        project_id=project_id,
-        status=status,
-        current_module=current,
-        progress_percent=round(progress, 1),
-        started_at=str(run_row[0]) if run_row and run_row[0] else None,
-        finished_at=str(run_row[1]) if run_row and run_row[1] else None,
-        total_modules=total,
-        completed_modules=completed,
-    )
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
+    return BuildStatusResponse(**await load_build_status(session, project_id))
 
 
 @router.get("/{project_id}/artifacts", response_model=List[ArtifactResponse])
@@ -672,8 +557,8 @@ async def list_artifacts(
 
     result = await session.execute(
         text(
-            "SELECT id, artifact_type, file_path, checksum, created_at "
-            "FROM artifacts WHERE project_id = :pid ORDER BY created_at"
+            "SELECT id, artifact_type, file_path, checksum, created_at, meta "
+            "FROM artifacts WHERE project_id = :pid ORDER BY file_path"
         ),
         {"pid": uuid.UUID(project_id)},
     )
@@ -685,6 +570,8 @@ async def list_artifacts(
             file_path=row[2],
             checksum=row[3],
             created_at=str(row[4]),
+            path=row[5].get("path", row[2]),
+            size=row[5].get("size"),
         )
         for row in result.fetchall()
     ]
@@ -697,43 +584,12 @@ async def download_project(
     user: dict = Depends(get_current_user),
 ) -> Response:
     """Download project artifacts as a zip file, with path validation."""
-    user_id = user["user_id"]
-    await verify_project_access(session, user_id, project_id, minimum_role="viewer")
-
-    # Get artifacts
-    result = await session.execute(
-        text("SELECT file_path FROM artifacts WHERE project_id = :pid"),
-        {"pid": uuid.UUID(project_id)},
-    )
-    rows = result.fetchall()
-
-    if not rows:
-        raise HTTPException(status_code=404, detail="No artifacts found for this project")
-
-    # Create zip in memory
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        for (file_path,) in rows:
-            # Validate path - prevent directory traversal
-            safe_path = Path(file_path)
-            resolved = (OUTPUTS_DIR / safe_path).resolve()
-            if not str(resolved).startswith(str(OUTPUTS_DIR.resolve())):
-                logger.warning("path_traversal_attempt", path=file_path, project_id=project_id)
-                continue
-
-            if resolved.exists() and resolved.is_file():
-                # Use safe relative path inside the zip
-                arcname = str(safe_path.name)
-                zf.write(str(resolved), arcname=arcname)
-
-    zip_buffer.seek(0)
-
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
+    content, filename = await build_zip(session, project_id)
     return Response(
-        content=zip_buffer.read(),
+        content=content,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f"attachment; filename=project-{project_id}.zip"
-        },
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

@@ -7,13 +7,16 @@ Redis is unavailable.
 
 Features:
 - WorkerPool with configurable thread count (WORKER_COUNT, default 3)
-- Structured logging via ai-production-os/core/logging_config.py
+- Structured logging
 - Graceful shutdown via SIGINT / SIGTERM signal handlers
 - Prometheus metrics endpoint (:9091)
 - Health check HTTP server (:9001)
 
 Environment variables:
     WORKER_COUNT       Number of worker threads (default: 3)
+    OLLAMA_URL         Ollama server for project builds (default: http://localhost:11434)
+    BUILD_MODEL        Model for project builds (default: the first one installed)
+    OUTPUTS_DIR        Where build files are stored; must be shared with the API
     REDIS_URL          Redis connection string (default: redis://localhost:6379/0)
     DATABASE_URL       PostgreSQL connection string
     MODEL_TIMEOUT      Seconds per model subprocess call (default: 240)
@@ -25,6 +28,7 @@ Environment variables:
 """
 
 import json
+import logging
 import os
 import signal
 import sys
@@ -35,10 +39,22 @@ from typing import Any
 
 import structlog
 
-# Configure structured logging
-from ai_production_os.core.logging_config import get_logger
+structlog.configure(
+    processors=[
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.processors.format_exc_info,
+        structlog.dev.ConsoleRenderer()
+        if os.getenv("LOG_FORMAT", "json") == "pretty"
+        else structlog.processors.JSONRenderer(),
+    ],
+    wrapper_class=structlog.make_filtering_bound_logger(
+        logging.getLevelName(os.getenv("LOG_LEVEL", "INFO").upper())
+    ),
+)
 
-logger = get_logger("worker.main")
+logger = structlog.get_logger("worker.main")
 
 # ---------------------------------------------------------------------------
 # Health check server (runs in a background thread)
@@ -147,12 +163,10 @@ def main() -> None:
     global _pool_instance
 
     worker_count = int(os.getenv("WORKER_COUNT", "3"))
-    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
     logger.info(
         "worker_starting",
         worker_count=worker_count,
-        redis_url=redis_url,
         pid=os.getpid(),
     )
 
@@ -186,14 +200,8 @@ def main() -> None:
 
     # Block the main thread (pool runs in daemon threads)
     try:
-        while True:
-            time.sleep(10)
-            status = _pool_instance.status()
-            logger.debug(
-                "pool_status",
-                active=status.get("active", 0),
-                configured=status.get("configured", 0),
-            )
+        while _pool_instance.status()["running"]:
+            time.sleep(1)
     except KeyboardInterrupt:
         logger.info("keyboard_interrupt")
     finally:

@@ -57,14 +57,14 @@ class Tier(str, Enum):
 
 _TIER_LIMITS: Dict[Tier, Dict[str, Any]] = {
     Tier.STARTER: {
-        "req_per_min": 20,
+        "req_per_min": 120,
         "build_per_min": 5,
         "tokens_per_day": 100_000,
         "burst_multiplier": 2.0,
         "burst_window_s": 30,
     },
     Tier.GROWTH: {
-        "req_per_min": 100,
+        "req_per_min": 300,
         "build_per_min": 20,
         "tokens_per_day": 500_000,
         "burst_multiplier": 2.0,
@@ -197,6 +197,7 @@ def check_rate_limit(
     org_id: str,
     endpoint: str = "",
     tier: Optional[Tier] = None,
+    method: str = "GET",
 ) -> Tuple[bool, Dict[str, Any]]:
     """
     Check whether the request is within rate limits.
@@ -215,8 +216,10 @@ def check_rate_limit(
     limits = _TIER_LIMITS[tier]
 
     # Determine which limit applies based on endpoint
-    is_build_endpoint = any(
-        ep in endpoint for ep in ("/projects", "/build")
+    # Only creating or building a project is expensive; reads (such as status
+    # polling) use the general limit.
+    is_build_endpoint = method == "POST" and endpoint.rstrip("/").endswith(
+        ("/projects", "/build")
     )
     if is_build_endpoint:
         limit_key = "build_per_min"

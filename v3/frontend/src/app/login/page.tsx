@@ -4,19 +4,26 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useAuth } from "@/lib/auth";
+import { errorMessage, login, verifyMfa } from "@/lib/api";
 import { Loader2, Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 
 const loginSchema = z.object({
   email: z.string().email("Invalid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z.string().min(1, "Enter your password"),
 });
 
 type LoginFormData = z.infer<typeof loginSchema>;
 
+/** Continues to the page that required login, ignoring links to other sites. */
+function continueToApp() {
+  const target = new URLSearchParams(window.location.search).get("callbackUrl");
+  window.location.assign(target && /^\/(?![/\\])/.test(target) ? target : "/dashboard");
+}
+
 export default function LoginPage() {
-  const { login } = useAuth();
+  const [pendingToken, setPendingToken] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,11 +40,28 @@ export default function LoginPage() {
     setError("");
     setLoading(true);
     try {
-      await login(data.email, data.password);
-      window.location.href = "/dashboard";
-    } catch (err: any) {
-      setError(err.response?.data?.detail || "Login failed. Please try again.");
-    } finally {
+      const result = await login(data.email, data.password);
+      if ("mfa_required" in result) {
+        setPendingToken(result.pending_token);
+        setLoading(false);
+      } else {
+        continueToApp();
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+      setLoading(false);
+    }
+  };
+
+  const onSubmitMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      await verifyMfa(pendingToken, mfaCode.trim());
+      continueToApp();
+    } catch (err) {
+      setError(errorMessage(err));
       setLoading(false);
     }
   };
@@ -54,9 +78,40 @@ export default function LoginPage() {
           <p className="text-zinc-400 mt-2">Sign in to your account</p>
         </div>
 
+        {pendingToken ? (
+        <form onSubmit={onSubmitMfa} className="space-y-5">
+          {error && (
+            <div role="alert" className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+              {error}
+            </div>
+          )}
+          <div>
+            <label htmlFor="mfa" className="block text-sm font-medium text-zinc-300 mb-1.5">
+              Code from your authenticator app
+            </label>
+            <input
+              id="mfa"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              required
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+              className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white font-semibold hover:from-sky-400 hover:to-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {loading ? "Verifying..." : "Verify"}
+          </button>
+        </form>
+        ) : (
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
           {error && (
-            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+            <div role="alert" className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
               {error}
             </div>
           )}
@@ -68,6 +123,7 @@ export default function LoginPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               {...register("email")}
               className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all"
               placeholder="you@example.com"
@@ -85,12 +141,14 @@ export default function LoginPage() {
               <input
                 id="password"
                 type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
                 {...register("password")}
                 className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all pr-11"
                 placeholder="Enter your password"
               />
               <button
                 type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
               >
@@ -117,6 +175,7 @@ export default function LoginPage() {
             )}
           </button>
         </form>
+        )}
 
         <p className="text-center text-sm text-zinc-500">
           Don&apos;t have an account?{" "}

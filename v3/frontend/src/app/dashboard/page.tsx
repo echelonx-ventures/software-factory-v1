@@ -9,47 +9,28 @@ import Link from "next/link";
 import {
   Rocket,
   CheckCircle,
-  DollarSign,
   Clock,
+  FolderOpen,
   Plus,
   ArrowRight,
   TrendingUp,
 } from "lucide-react";
-import { getDashboard, listProjects } from "@/lib/api";
-
-interface DashboardData {
-  total_builds: number;
-  success_rate: number;
-  avg_cost: number;
-  queue_depth: number;
-  recent_projects?: any[];
-}
+import { errorMessage, getDashboard, listProjects, type Overview, type Project } from "@/lib/api";
 
 export default function DashboardPage() {
   const { loading } = useAuth();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [projects, setProjects] = useState<any[]>([]);
+  const [data, setData] = useState<Overview | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const [dash, proj] = await Promise.allSettled([
-          getDashboard(),
-          listProjects(),
-        ]);
-
-        if (dash.status === "fulfilled") {
-          setData(dash.value);
-        }
-        if (proj.status === "fulfilled") {
-          setProjects(Array.isArray(proj.value) ? proj.value : proj.value.projects || []);
-        }
-      } catch (err: any) {
-        setError(err.message || "Failed to load dashboard");
-      }
-    }
-    if (!loading) loadData();
+    if (loading) return;
+    Promise.all([getDashboard(), listProjects()])
+      .then(([overview, list]) => {
+        setData(overview);
+        setProjects(list);
+      })
+      .catch((err) => setError(errorMessage(err)));
   }, [loading]);
 
   if (loading) {
@@ -90,33 +71,10 @@ export default function DashboardPage() {
 
         {/* Metric cards */}
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <MetricCard
-            title="Builds This Month"
-            value={data?.total_builds || 0}
-            icon={Rocket}
-            trend={{ value: 12, positive: true }}
-            subtitle="vs last month"
-          />
-          <MetricCard
-            title="Success Rate"
-            value={`${data?.success_rate || 0}%`}
-            icon={CheckCircle}
-            trend={{ value: 3, positive: true }}
-            subtitle="improving"
-          />
-          <MetricCard
-            title="Avg Cost"
-            value={`$${data?.avg_cost?.toFixed(2) || "0.00"}`}
-            icon={DollarSign}
-            trend={{ value: 5, positive: false }}
-            subtitle="per build"
-          />
-          <MetricCard
-            title="Queue Depth"
-            value={data?.queue_depth || 0}
-            icon={Clock}
-            subtitle="pending builds"
-          />
+          <MetricCard title="Builds This Month" value={data?.builds_this_month ?? "–"} icon={Rocket} />
+          <MetricCard title="Successful Builds" value={data?.builds_this_month ? `${data.success_rate}%` : "–"} icon={CheckCircle} />
+          <MetricCard title="Building Now" value={data?.active_projects ?? "–"} icon={Clock} />
+          <MetricCard title="Projects" value={data?.total_projects ?? "–"} icon={FolderOpen} />
         </div>
 
         {/* Quick actions */}
@@ -160,8 +118,6 @@ export default function DashboardPage() {
                   name={p.name}
                   status={p.status}
                   createdAt={p.created_at}
-                  cost={p.cost}
-                  moduleCount={p.module_count}
                 />
               ))}
             </div>
@@ -177,27 +133,6 @@ export default function DashboardPage() {
               </Link>
             </div>
           )}
-        </div>
-
-        {/* Simple cost chart */}
-        <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/50">
-          <h3 className="text-sm font-medium text-zinc-300 mb-4">
-            Weekly Cost (Last 4 Weeks)
-          </h3>
-          <div className="flex items-end gap-4 h-32">
-            {[35, 52, 28, 45].map((val, i) => (
-              <div key={i} className="flex-1 flex flex-col items-center gap-2">
-                <span className="text-xs text-zinc-500">${val}</span>
-                <div
-                  className="w-full bg-gradient-to-t from-sky-500 to-blue-500 rounded-t-md transition-all hover:from-sky-400 hover:to-blue-400"
-                  style={{ height: `${(val / 60) * 100}%` }}
-                />
-                <span className="text-xs text-zinc-600">
-                  {["W1", "W2", "W3", "W4"][i]}
-                </span>
-              </div>
-            ))}
-          </div>
         </div>
       </main>
     </div>

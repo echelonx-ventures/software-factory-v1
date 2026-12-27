@@ -1,7 +1,7 @@
 
 import os
 import sys
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 from fastapi.responses import Response, HTMLResponse, JSONResponse
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -130,7 +130,6 @@ def custom_openapi_schema():
         contact=API_CONTACT,
         license_info=API_LICENSE_INFO,
         routes=app.routes,
-        externalDocs={"url": "https://factory.ai/docs", "description": "Full API documentation and guides"},
         tags=[
             {"name": "v1-projects", "description": "Project CRUD, builds, artifacts, cost, and audit trail"},
             {"name": "v1-auth", "description": "Authentication: login, refresh, logout, user info"},
@@ -267,7 +266,10 @@ setup_error_handling(app)
 
 logger = get_logger("factory-scheduler")
 
-BASE = os.path.expanduser("~/projects/software-factory-v1")
+# Where the legacy /schedule endpoint keeps its queue files and logs.
+BASE = os.environ.get(
+    "APP_DATA_DIR", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
 
 QUEUE_DIR = os.path.join(BASE, "queue")
 
@@ -454,7 +456,7 @@ def detect_type(prompt: str):
 @app.get("/")
 
 @limiter.limit("20/minute")
-def root():
+def root(request: Request):
 
     logger.info("root_accessed")
     return {"status":"scheduler_running"}
@@ -462,10 +464,11 @@ def root():
 @app.get("/health")
 
 @limiter.limit("20/minute")
-def health():
+def health(request: Request):
 
-    """Real health check with dependency verification."""
-    return get_health_response()
+    """Real health check with dependency verification (503 when unusable)."""
+    report = get_health_response()
+    return JSONResponse(report, status_code=503 if report["status"] == "unhealthy" else 200)
 
 @app.get("/metrics")
 async def metrics_endpoint():
@@ -476,7 +479,7 @@ async def metrics_endpoint():
 @app.get("/meta")
 
 @limiter.limit("20/minute")
-def meta(user: dict = Depends(get_current_user)):
+def meta(request: Request, user: dict = Depends(get_current_user)):
 
     return {
 
@@ -489,7 +492,7 @@ def meta(user: dict = Depends(get_current_user)):
 @app.post("/analyze")
 
 @limiter.limit("5/minute")
-def analyze(req: AnalyzeReq, user: dict = Depends(get_current_user)):
+def analyze(request: Request, req: AnalyzeReq, user: dict = Depends(get_current_user)):
 
     ptype = detect_type(req.prompt)
 
@@ -526,7 +529,7 @@ def analyze(req: AnalyzeReq, user: dict = Depends(get_current_user)):
 @app.post("/schedule")
 
 @limiter.limit("5/minute")
-def schedule(req: ScheduleReq, user: dict = Depends(get_current_user)):
+def schedule(request: Request, req: ScheduleReq, user: dict = Depends(get_current_user)):
 
     jid = str(uuid.uuid4())[:8]
 
@@ -573,7 +576,7 @@ def schedule(req: ScheduleReq, user: dict = Depends(get_current_user)):
 @app.get("/queue")
 
 @limiter.limit("20/minute")
-def queue(user: dict = Depends(get_current_user)):
+def queue(request: Request, user: dict = Depends(get_current_user)):
 
     out = []
 

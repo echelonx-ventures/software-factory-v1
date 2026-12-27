@@ -19,8 +19,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
-SECRET_KEY: str = os.environ.get("JWT_SECRET_KEY", "dev-secret-change-me")
-ALGORITHM: str = "HS256"
+from .settings import ALGORITHM, SECRET_KEY
 
 security = HTTPBearer(auto_error=False)
 
@@ -53,6 +52,14 @@ async def get_current_user(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token: missing subject",
+            )
+
+        # Pre-MFA ("pending") and refresh tokens must never grant API access
+        if payload.get("type") != "access":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token type",
+                headers={"WWW-Authenticate": "Bearer"},
             )
 
         # Extract org_id and MFA status from token claims

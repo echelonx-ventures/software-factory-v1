@@ -7,7 +7,7 @@ import { Check, Loader2, User, Bell, Shield } from "lucide-react";
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const [name, setName] = useState(user?.name || "");
+  const [name, setName] = useState(user?.full_name || "");
   const [email] = useState(user?.email || "");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);

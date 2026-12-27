@@ -38,6 +38,7 @@ import uuid
 from typing import Any, Callable, Dict, Optional
 
 import structlog
+from jose import JWTError, jwt
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -60,7 +61,6 @@ from api.circuit_breaker import CircuitOpenError, get_circuit_breaker
 from api.idempotency import (
     body_hash,
     check_conflict,
-    generate_request_hash,
     get_cached_response,
     is_idempotent_endpoint,
     store_response,
@@ -76,9 +76,14 @@ from api.bulkhead import (
     categorize_request,
     get_pool,
 )
+from auth.settings import ALGORITHM, SECRET_KEY
 from api.api_keys import API_KEYS_ENABLED, authenticate, check_scopes
 
 logger = structlog.get_logger("gateway_middleware")
+
+# Only enable when the API is reachable solely through a proxy that sets
+# X-Forwarded-For; otherwise clients could spoof their address.
+TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
 
 # ============================================================================
 # Feature toggles
@@ -123,6 +128,23 @@ async def _read_body(receive: Receive) -> bytes:
         body += message.get("body", b"")
         more = message.get("more_body", False)
     return body
+
+
+def _caller_identity(request: Request, auth_header: str) -> str:
+    """Key for rate limiting: the verified user if signed in, else the client IP."""
+    if auth_header.startswith("Bearer "):
+        try:
+            payload = jwt.decode(
+                auth_header[7:], SECRET_KEY, algorithms=[ALGORITHM]
+            )
+            return f"user:{payload['sub']}"
+        except (JWTError, KeyError):
+            pass  # Invalid tokens are rejected downstream; count them by IP
+    if TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return f"ip:{forwarded.split(',')[0].strip()}"
+    return f"ip:{request.client.host if request.client else 'unknown'}"
 
 
 # ============================================================================
@@ -198,16 +220,77 @@ class GatewayMiddleware:
                 return
 
         # ------------------------------------------------------------------
-        # 4. Idempotency check (POST only)
+        # 5. API Key authentication (fallback to JWT via downstream)
+        # ------------------------------------------------------------------
+        auth_header = headers_dict.get("authorization", "")
+        auth_method = "jwt"
+        auth_principal: Optional[Dict[str, Any]] = None
+
+        if GATEWAY_API_KEYS and auth_header.startswith("Bearer sk_factory_"):
+            api_key = auth_header.split(" ", 1)[-1]
+            key_info = authenticate(api_key)
+            if key_info:
+                auth_principal = key_info
+                auth_method = "api_key"
+                logger.debug(
+                    "gateway_api_key_auth",
+                    org_id=key_info.get("org_id"),
+                    scopes=key_info.get("scopes"),
+                )
+            else:
+                error_body, status = error_response(
+                    code="unauthorized",
+                    message="Invalid API key",
+                    request_id=request_id,
+                    status_code=401,
+                )
+                await _send_json(send, status, error_body, request_id)
+                return
+
+        # ------------------------------------------------------------------
+        # 6. Rate limiting
+        # ------------------------------------------------------------------
+        if auth_principal and auth_principal.get("org_id"):
+            caller = str(auth_principal["org_id"])
+        else:
+            caller = _caller_identity(request, auth_header)
+        rl_headers: Dict[str, str] = {}
+
+        if GATEWAY_RATE_LIMIT:
+            allowed, rl_headers = check_rate_limit(
+                org_id=caller,
+                endpoint=path,
+                method=method,
+            )
+            if not allowed:
+                retry_after = rl_headers.get("Retry-After", "60")
+                error_body, status = error_response(
+                    code="rate_limit_exceeded",
+                    message="Rate limit exceeded. Try again later.",
+                    request_id=request_id,
+                    details={"retry_after": int(retry_after)},
+                    status_code=429,
+                )
+                await _send_json(
+                    send, status, error_body, request_id,
+                    extra_headers=rl_headers,
+                )
+                return
+
+        # ------------------------------------------------------------------
+        # 7. Idempotency (POST with an Idempotency-Key header)
         # ------------------------------------------------------------------
         idempotency_key: Optional[str] = headers_dict.get("idempotency-key", "")
         if (
             GATEWAY_IDEMPOTENCY
             and method == "POST"
+            and idempotency_key
             and is_idempotent_endpoint(method, path)
         ):
-            if not idempotency_key:
-                idempotency_key = generate_request_hash(method, path, body)
+            # Scoped to the credential, so one caller can never replay another's
+            idempotency_key = body_hash(
+                f"{auth_header}|{headers_dict.get('x-api-key', '')}|{path}|{idempotency_key}".encode()
+            )
 
             # Check for conflict (same key, different body)
             conflict_err = check_conflict(idempotency_key, body_hash(body))
@@ -239,61 +322,6 @@ class GatewayMiddleware:
                 return
 
         # ------------------------------------------------------------------
-        # 5. API Key authentication (fallback to JWT via downstream)
-        # ------------------------------------------------------------------
-        auth_header = headers_dict.get("authorization", "")
-        auth_method = "jwt"
-        auth_principal: Optional[Dict[str, Any]] = None
-
-        if GATEWAY_API_KEYS and auth_header.startswith("Bearer sk_factory_"):
-            api_key = auth_header.split(" ", 1)[-1]
-            key_info = authenticate(api_key)
-            if key_info:
-                auth_principal = key_info
-                auth_method = "api_key"
-                logger.debug(
-                    "gateway_api_key_auth",
-                    org_id=key_info.get("org_id"),
-                    scopes=key_info.get("scopes"),
-                )
-            else:
-                error_body, status = error_response(
-                    code="unauthorized",
-                    message="Invalid API key",
-                    request_id=request_id,
-                    status_code=401,
-                )
-                await _send_json(send, status, error_body, request_id)
-                return
-
-        # ------------------------------------------------------------------
-        # 6. Rate limiting
-        # ------------------------------------------------------------------
-        org_id = "default"
-        if auth_principal:
-            org_id = auth_principal.get("org_id", "default")
-
-        if GATEWAY_RATE_LIMIT:
-            allowed, rl_headers = check_rate_limit(
-                org_id=org_id,
-                endpoint=path,
-            )
-            if not allowed:
-                retry_after = rl_headers.get("Retry-After", "60")
-                error_body, status = error_response(
-                    code="rate_limit_exceeded",
-                    message="Rate limit exceeded. Try again later.",
-                    request_id=request_id,
-                    details={"retry_after": int(retry_after)},
-                    status_code=429,
-                )
-                await _send_json(
-                    send, status, error_body, request_id,
-                    extra_headers=rl_headers,
-                )
-                return
-
-        # ------------------------------------------------------------------
         # 7. Circuit breaker (for Ollama-dependent endpoints)
         # ------------------------------------------------------------------
         if GATEWAY_CIRCUIT_BREAKER:
@@ -309,22 +337,6 @@ class GatewayMiddleware:
                     )
                     await _send_json(send, status, error_body, request_id)
                     return
-
-        # ------------------------------------------------------------------
-        # 8. Bulkhead isolation
-        # ------------------------------------------------------------------
-        pool_category = categorize_request(method, path)
-        if GATEWAY_BULKHEAD:
-            pool = get_pool(pool_category)
-            if not pool.is_available():
-                error_body, status = error_response(
-                    code="resource_exhausted",
-                    message=f"{pool_category.value} pool is at capacity. Try again later.",
-                    request_id=request_id,
-                    status_code=429,
-                )
-                await _send_json(send, status, error_body, request_id)
-                return
 
         # ------------------------------------------------------------------
         # 9. Path validation (UUID format for {id} params)
@@ -344,6 +356,23 @@ class GatewayMiddleware:
                         )
                         await _send_json(send, status, error_body, request_id)
                         return
+
+        # ------------------------------------------------------------------
+        # 8. Bulkhead isolation
+        # ------------------------------------------------------------------
+        pool_category = categorize_request(method, path)
+        if GATEWAY_BULKHEAD:
+            pool = get_pool(pool_category)
+            # Takes a slot, given back once the app has produced its response
+            if not pool.acquire(timeout=0):
+                error_body, status = error_response(
+                    code="resource_exhausted",
+                    message=f"{pool_category.value} pool is at capacity. Try again later.",
+                    request_id=request_id,
+                    status_code=429,
+                )
+                await _send_json(send, status, error_body, request_id)
+                return
 
         # ------------------------------------------------------------------
         # Pass request to inner app (preserving body via receive override)
@@ -394,6 +423,9 @@ class GatewayMiddleware:
             )
             await _send_json(send, status, error_body, request_id)
             return
+        finally:
+            if GATEWAY_BULKHEAD:
+                pool.release()
 
         # ------------------------------------------------------------------
         # 11. Transform response into envelope
@@ -406,6 +438,10 @@ class GatewayMiddleware:
         except (json.JSONDecodeError, ValueError):
             parsed = None
 
+        # Machine-read documents with a format of their own are passed through
+        if path in ("/openapi.json", "/health"):
+            parsed = None
+
         if parsed is not None and isinstance(parsed, dict):
             # Already has 'success' key = already an envelope
             if "success" not in parsed:
@@ -415,9 +451,22 @@ class GatewayMiddleware:
                 else:
                     detail = parsed.get("detail", "")
                     code = parsed.get("error", "error")
+                    # Structured details keep their shape for clients to render
+                    details = None
+                    message = str(detail)
+                    if isinstance(detail, dict):
+                        details = detail
+                        message = str(detail.get("message", "Request failed"))
+                    elif isinstance(detail, list):
+                        details = {"errors": detail}
+                        message = "; ".join(
+                            str(e.get("msg", e)) if isinstance(e, dict) else str(e)
+                            for e in detail
+                        )
                     envelope, _ = error_response(
                         code=str(code),
-                        message=str(detail),
+                        message=message,
+                        details=details,
                         request_id=request_id,
                         status_code=response_status,
                     )
@@ -435,6 +484,7 @@ class GatewayMiddleware:
             GATEWAY_IDEMPOTENCY
             and method == "POST"
             and idempotency_key
+            and is_idempotent_endpoint(method, path)
             and 200 <= response_status < 300
         ):
             store_response(
@@ -453,7 +503,6 @@ class GatewayMiddleware:
             "X-API-Version": api_version,
         }
         if GATEWAY_RATE_LIMIT:
-            _, rl_headers = check_rate_limit(org_id=org_id, endpoint=path)
             extra_headers_dict.update(rl_headers)
 
         # ------------------------------------------------------------------
@@ -485,8 +534,14 @@ class GatewayMiddleware:
         # Remove existing X-Request-ID, X-Trace-ID, X-API-Version to avoid dupes
         final_headers = [
             (k, v) for k, v in final_headers
-            if k.decode().lower() not in ("x-request-id", "x-trace-id", "x-api-version", "content-encoding")
+            if k.decode().lower() not in (
+                "x-request-id", "x-trace-id", "x-api-version",
+                "content-encoding", "content-length",
+            )
         ]
+        # The body may have been wrapped or compressed since the app sized it
+        if response_status not in (204, 304):
+            final_headers.append((b"content-length", str(len(full_body)).encode()))
         for k, v in extra_headers_dict.items():
             final_headers.append((k.encode(), v.encode()))
 

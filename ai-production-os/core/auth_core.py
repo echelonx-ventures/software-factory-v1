@@ -15,15 +15,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from jose import JWTError, jwt
-from passlib.hash import argon2id
+from passlib.hash import argon2
+
+from auth.settings import ALGORITHM, SECRET_KEY
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-SECRET_KEY: str = os.environ.get("JWT_SECRET_KEY", "dev-secret-change-me")
 ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
 REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.environ.get("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
-ALGORITHM: str = "HS256"
 
 
 # ---------------------------------------------------------------------------
@@ -32,12 +32,12 @@ ALGORITHM: str = "HS256"
 
 def hash_password(password: str) -> str:
     """Hash a password using argon2id."""
-    return argon2id.hash(password)
+    return argon2.using(type="ID").hash(password)
 
 
 def verify_password(password: str, hash: str) -> bool:
     """Verify a password against an argon2id hash."""
-    return argon2id.verify(password, hash)
+    return argon2.verify(password, hash)
 
 
 # ---------------------------------------------------------------------------
@@ -83,9 +83,9 @@ def create_access_token(user_id: str, org_id: Optional[str] = None, mfa_verified
     return _create_jwt(payload, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
 
 
-def verify_token(token: str) -> dict:
+def verify_token(token: str, expected_type: str = "access") -> dict:
     """
-    Verify a JWT access token and return its payload.
+    Verify a JWT of the expected type and return its payload.
 
     Returns:
         dict with at least ``user_id`` (``sub``), ``mfa_verified``, and
@@ -95,8 +95,8 @@ def verify_token(token: str) -> dict:
         JWTError: If the token is invalid or expired.
     """
     payload = _decode_jwt(token)
-    if payload.get("type") != "access":
-        raise JWTError("Invalid token type: expected 'access'")
+    if payload.get("type") != expected_type:
+        raise JWTError(f"Invalid token type: expected '{expected_type}'")
     # Map ``sub`` to ``user_id`` for convenience
     payload["user_id"] = payload.get("sub")
     return payload
@@ -137,6 +137,7 @@ def refresh_access_token(
     refresh_token: str,
     *,
     old_record: dict,
+    org_id: Optional[str] = None,
 ) -> tuple[str, dict, str]:
     """
     Rotate a refresh token: invalidate the old one, issue a new one.
@@ -162,7 +163,7 @@ def refresh_access_token(
     # Generate new tokens
     new_raw_token, new_record = create_refresh_token(user_id)
     new_record["replaced_by"] = None  # will be set after insert
-    new_access = create_access_token(user_id)
+    new_access = create_access_token(user_id, org_id=org_id)
 
     # Mark old token as revoked and replaced
     old_record["revoked"] = True

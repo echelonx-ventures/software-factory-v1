@@ -6,43 +6,25 @@ import Navbar from "@/components/Navbar";
 import ProjectList from "@/components/ProjectList";
 import Link from "next/link";
 import { Plus, Search } from "lucide-react";
-import { listProjects } from "@/lib/api";
+import { errorMessage, listProjects, type Project } from "@/lib/api";
 
 export default function ProjectsPage() {
   const { loading } = useAuth();
-  const [projects, setProjects] = useState<any[]>([]);
-  const [filtered, setFiltered] = useState<any[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const perPage = 12;
 
   useEffect(() => {
-    async function load() {
-      try {
-        const data = await listProjects();
-        const list = Array.isArray(data) ? data : data.projects || [];
-        setProjects(list);
-        setFiltered(list);
-      } catch (err: any) {
-        setError(err.message || "Failed to load projects");
-      }
-    }
-    if (!loading) load();
+    if (loading) return;
+    listProjects()
+      .then(setProjects)
+      .catch((err) => setError(errorMessage(err)));
   }, [loading]);
 
-  useEffect(() => {
-    const q = search.toLowerCase();
-    setFiltered(
-      projects.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.status.toLowerCase().includes(q)
-      )
-    );
-    setPage(1);
-  }, [search, projects]);
-
+  const query = search.toLowerCase();
+  const filtered = projects.filter((p) => p.name.toLowerCase().includes(query));
   const totalPages = Math.ceil(filtered.length / perPage);
   const paged = filtered.slice((page - 1) * perPage, page * perPage);
 
@@ -81,7 +63,11 @@ export default function ProjectsPage() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Search projects"
             placeholder="Search projects..."
             className="w-full sm:w-80 pl-10 pr-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all text-sm"
           />

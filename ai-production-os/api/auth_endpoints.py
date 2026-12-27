@@ -28,6 +28,7 @@ Routes:
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -37,8 +38,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import get_current_user
 from core.database import get_db_session
 from core.models import (
     Organization,
@@ -76,6 +79,7 @@ from core.password_policy import (
     PasswordPolicyError,
 )
 from core.oauth import get_auth_url as oauth_get_auth_url, callback as oauth_callback, OAuthError
+from core.rbac import get_default_org_id
 from core.sessions import (
     create_session as create_session_record,
     list_user_sessions,
@@ -186,8 +190,8 @@ async def register(
     """
     Register a new user account.
 
-    If ``org_name`` is provided, creates a new organization and adds the
-    user as the owner/admin.
+    Also creates the organization (named ``org_name``, or a personal
+    workspace) that will own the user's projects.
     """
     # Validate password strength
     violations = validate_password_strength(req.password)
@@ -219,27 +223,25 @@ async def register(
     db.add(user)
     await db.flush()
 
-    org_id = None
-
-    # Create organization if requested
-    if req.org_name:
-        org_slug = req.org_slug or req.org_name.lower().replace(" ", "-")
-        org = Organization(
-            name=req.org_name,
-            slug=org_slug,
-            owner_id=str(user.id),
-        )
-        db.add(org)
+    # Every user needs an organization: projects and quotas belong to one
+    org_name = req.org_name or f"{req.full_name or req.email.split('@')[0]}'s workspace"
+    org_slug = req.org_slug or (
+        (re.sub(r"[^a-z0-9]+", "-", org_name.lower()).strip("-") or "workspace")
+        + "-" + secrets.token_hex(3)
+    )
+    org = Organization(name=org_name, slug=org_slug, plan="starter", owner_id=str(user.id))
+    db.add(org)
+    try:
         await db.flush()
-        org_id = str(org.id)
-
-        # Add user as org owner
-        member = OrgMember(
-            org_id=str(org.id),
-            user_id=str(user.id),
-            role="admin",
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That organization slug is already taken",
         )
-        db.add(member)
+    org_id = str(org.id)
+    db.add(OrgMember(org_id=org_id, user_id=str(user.id), role="owner"))
+    await db.flush()
 
     # Record password in history
     await record_password_history(db, str(user.id), user.password_hash)
@@ -269,6 +271,7 @@ async def register(
             "id": str(user.id),
             "email": user.email,
             "full_name": user.full_name,
+            "org_id": org_id,
             "mfa_enabled": user.mfa_enabled,
         },
     }
@@ -331,11 +334,7 @@ async def login(
         password_expiring = True
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, str(user.id))
 
     # If MFA is enabled, issue a pending token and wait for MFA verification
     if user.mfa_enabled:
@@ -398,7 +397,7 @@ async def login_mfa(
     """
     # Decode pending token
     try:
-        payload = verify_token(req.pending_token)
+        payload = verify_token(req.pending_token, expected_type="pending")
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -433,11 +432,7 @@ async def login_mfa(
         )
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": user_id},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, user_id)
 
     # Issue full tokens with MFA verified flag
     access_token = create_access_token(user_id, org_id=org_id, mfa_verified=True)
@@ -473,6 +468,28 @@ async def login_mfa(
             "org_id": org_id,
             "mfa_enabled": True,
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Current user
+# ---------------------------------------------------------------------------
+
+@router.get("/me")
+async def me(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Return the signed-in user's profile and default organization."""
+    record = await db.get(User, uuid.UUID(user["user_id"]))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    return {
+        "id": str(record.id),
+        "email": record.email,
+        "full_name": record.full_name,
+        "org_id": await get_default_org_id(db, str(record.id)),
+        "mfa_enabled": record.mfa_enabled,
     }
 
 
@@ -530,6 +547,7 @@ async def refresh(
     new_access, new_refresh_record, new_raw_refresh = rotate_refresh_token(
         req.refresh_token,
         old_record=old_record_dict,
+        org_id=await get_default_org_id(db, str(token_record.user_id)),
     )
 
     new_refresh_record["device"] = req.device or _get_device_name(request)
@@ -556,7 +574,7 @@ async def refresh(
 # Logout
 # ---------------------------------------------------------------------------
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(get_current_user)])
 async def logout(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -578,16 +596,16 @@ async def logout(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     await db.commit()
     return {"message": "Successfully logged out"}
 
 
-@router.post("/logout-all")
+@router.post("/logout-all", dependencies=[Depends(get_current_user)])
 async def logout_all(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -608,9 +626,9 @@ async def logout_all(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     # Revoke all sessions
@@ -628,7 +646,7 @@ async def logout_all(
 # Password change
 # ---------------------------------------------------------------------------
 
-@router.post("/password/change")
+@router.post("/password/change", dependencies=[Depends(get_current_user)])
 async def change_password(
     req: PasswordChangeRequest,
     request: Request,
@@ -689,9 +707,9 @@ async def change_password(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     await db.commit()
@@ -870,11 +888,7 @@ async def oauth_callback_route(
         db.add(oauth_account)
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, str(user.id))
 
     # Issue tokens
     access_token = create_access_token(str(user.id), org_id=org_id)
@@ -1001,11 +1015,7 @@ async def saml_acs(
         await db.flush()
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, str(user.id))
 
     # Issue tokens
     access_token = create_access_token(str(user.id), org_id=org_id)
@@ -1033,7 +1043,7 @@ async def saml_acs(
 # MFA setup / enable / disable
 # ---------------------------------------------------------------------------
 
-@router.post("/mfa/setup")
+@router.post("/mfa/setup", dependencies=[Depends(get_current_user)])
 async def mfa_setup(
     req: MFASetupRequest,
     request: Request,
@@ -1087,7 +1097,7 @@ async def mfa_setup(
     }
 
 
-@router.post("/mfa/enable")
+@router.post("/mfa/enable", dependencies=[Depends(get_current_user)])
 async def mfa_enable(
     req: MFAEnableRequest,
     request: Request,
@@ -1142,7 +1152,7 @@ async def mfa_enable(
     }
 
 
-@router.post("/mfa/disable")
+@router.post("/mfa/disable", dependencies=[Depends(get_current_user)])
 async def mfa_disable(
     req: MFADisableRequest,
     request: Request,
@@ -1189,9 +1199,9 @@ async def mfa_disable(
 
     # Clear recovery codes
     from sqlalchemy import delete
+    from core.models import MFARecoveryCode
     await db.execute(
-        delete(MFARecoveryCode).where(text("user_id = :uid")),
-        {"uid": user_id},
+        delete(MFARecoveryCode).where(MFARecoveryCode.user_id == uuid.UUID(user_id))
     )
 
     await db.commit()
@@ -1203,7 +1213,7 @@ async def mfa_disable(
 # Session management
 # ---------------------------------------------------------------------------
 
-@router.get("/sessions")
+@router.get("/sessions", dependencies=[Depends(get_current_user)])
 async def list_sessions(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -1222,7 +1232,7 @@ async def list_sessions(
     return {"sessions": sessions}
 
 
-@router.delete("/sessions/{session_id}")
+@router.delete("/sessions/{session_id}", dependencies=[Depends(get_current_user)])
 async def revoke_session(
     session_id: str,
     request: Request,

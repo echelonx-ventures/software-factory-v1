@@ -227,7 +227,7 @@ class Task(Base):
     project: Mapped["Project"] = relationship(back_populates="tasks")
     module: Mapped[Optional["ProjectModule"]] = relationship(back_populates="tasks")
     subtasks: Mapped[List["Task"]] = relationship(back_populates="parent_task")
-    parent_task: Mapped[Optional["Task"]] = relationship(back_populates="subtasks")
+    parent_task: Mapped[Optional["Task"]] = relationship(back_populates="subtasks", remote_side="Task.id")
     agent_runs: Mapped[List["AgentRun"]] = relationship(back_populates="task")
     artifacts: Mapped[List["Artifact"]] = relationship(back_populates="task")
 

@@ -1,102 +1,148 @@
-import axios from "axios";
+export interface User {
+  id: string;
+  email: string;
+  full_name: string | null;
+}
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export type ProjectStatus = "draft" | "queued" | "building" | "done" | "failed";
 
-const client = axios.create({
-  baseURL: API_URL,
-  timeout: 30000,
-  headers: {
-    "Content-Type": "application/json",
-  },
-});
+export interface Project {
+  id: string;
+  name: string;
+  prompt: string;
+  status: ProjectStatus;
+  created_at: string;
+}
 
-// Inject auth token from cookie-based auth
-client.interceptors.request.use((config) => {
-  if (typeof window !== "undefined") {
-    const token = localStorage.getItem("sf_token");
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+export interface BuildModule {
+  module: string;
+  status: "queued" | "building" | "done" | "failed";
+  duration_ms: number | null;
+}
+
+export interface QACheck {
+  name: string;
+  file: string;
+  passed: boolean;
+  errors: string[];
+}
+
+export interface Build {
+  status: ProjectStatus;
+  error: string | null;
+  progress_percent: number;
+  modules: BuildModule[];
+  qa: { passed: boolean; summary: string; checks: QACheck[] } | null;
+}
+
+export interface Artifact {
+  id: string;
+  path: string;
+  size: number;
+}
+
+export interface Overview {
+  builds_this_month: number;
+  success_rate: number;
+  active_projects: number;
+  total_projects: number;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Individual problems, e.g. password rules that weren't met. */
+    readonly violations: string[] = []
+  ) {
+    super(message);
   }
-  return config;
-});
+}
 
-// Handle 401 responses
-client.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401 && typeof window !== "undefined") {
-      localStorage.removeItem("sf_token");
-      window.location.href = "/login";
-    }
-    return Promise.reject(error);
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new ApiError("Could not connect. Check your internet connection.", 0);
   }
-);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(
+      body?.error?.message || "Something went wrong. Please try again.",
+      res.status,
+      body?.error?.details?.violations
+    );
+  }
+  return body.data as T;
+}
+
+/** Calls the API through /api/backend, which attaches the session. */
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  try {
+    return await request<T>(`/api/backend${path}`, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      window.location.assign("/login");
+    }
+    throw error;
+  }
+}
+
+/** Message to show for anything thrown by this module. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong. Please try again.";
+}
 
 // -- Auth --
 
-export async function login(email: string, password: string) {
-  const res = await client.post("/auth/login", { email, password });
-  if (typeof window !== "undefined") {
-    localStorage.setItem("sf_token", res.data.access_token);
-  }
-  return res.data;
+type AuthResult = { user: User } | { mfa_required: true; pending_token: string };
+
+function auth<T>(action: string, data: object = {}): Promise<T> {
+  return request<T>("/api/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...data }),
+  });
 }
 
-export async function signup(
-  email: string,
-  password: string,
-  name: string
-) {
-  const res = await client.post("/auth/signup", { email, password, name });
-  if (typeof window !== "undefined") {
-    localStorage.setItem("sf_token", res.data.access_token);
-  }
-  return res.data;
-}
+export const login = (email: string, password: string) =>
+  auth<AuthResult>("login", { email, password });
+
+export const verifyMfa = (pending_token: string, totp_code: string) =>
+  auth<{ user: User }>("mfa", { pending_token, totp_code });
+
+export const signup = (email: string, password: string, full_name: string) =>
+  auth<{ user: User }>("signup", { email, password, full_name });
+
+export const logout = () => auth<void>("logout");
+
+export const getMe = () => api<User>("/auth/me");
 
 // -- Projects --
 
-export async function listProjects() {
-  const res = await client.get("/projects");
-  return res.data;
-}
+export const listProjects = () => api<Project[]>("/projects?limit=200");
 
-export async function createProject(name: string, prompt: string) {
-  const res = await client.post("/projects", { name, prompt });
-  return res.data;
-}
+export const createProject = (name: string, prompt: string) =>
+  api<Project>("/projects", "POST", { name, prompt });
 
-export async function getProject(id: string) {
-  const res = await client.get(`/projects/${id}`);
-  return res.data;
-}
+export const getProject = (id: string) => api<Project>(`/projects/${id}`);
 
-export async function buildProject(id: string) {
-  const res = await client.post(`/projects/${id}/build`);
-  return res.data;
-}
+export const deleteProject = (id: string) => api<void>(`/projects/${id}`, "DELETE");
 
-export async function getProjectStatus(id: string) {
-  const res = await client.get(`/projects/${id}/status`);
-  return res.data;
-}
+export const buildProject = (id: string) => api<void>(`/projects/${id}/build`, "POST");
 
-export async function downloadProject(id: string) {
-  const token = typeof window !== "undefined" ? localStorage.getItem("sf_token") : null;
-  return `${API_URL}/projects/${id}/download}${token ? `?token=${token}` : ""}`;
-}
+export const getBuild = (id: string) => api<Build>(`/projects/${id}/status`);
 
-export async function getQaReport(id: string) {
-  const res = await client.get(`/projects/${id}/qa`);
-  return res.data;
-}
+export const listArtifacts = (id: string) => api<Artifact[]>(`/projects/${id}/artifacts`);
+
+export const downloadUrl = (id: string) => `/api/backend/projects/${id}/download`;
 
 // -- Dashboard --
 
-export async function getDashboard() {
-  const res = await client.get("/dashboard/overview");
-  return res.data;
-}
-
-export { client };
+export const getDashboard = () => api<Overview>("/dashboard/overview");

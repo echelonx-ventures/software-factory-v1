@@ -66,5 +66,5 @@ CREATE INDEX IF NOT EXISTS idx_qa_reports_project_id ON qa_reports(project_id);
 CREATE INDEX IF NOT EXISTS idx_release_packages_project_id ON release_packages(project_id);
 
 -- Updated-at trigger
-CREATE TRIGGER IF NOT EXISTS set_updated_at_projects BEFORE UPDATE ON projects
+CREATE TRIGGER set_updated_at_projects BEFORE UPDATE ON projects
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();

@@ -38,7 +38,6 @@ from core.cache import (
     set as cache_set,
     cache_key_raw,
 )
-from core.cache_warmer import logger  # noqa: F401 -- ensure logger is available
 
 logger = structlog.get_logger("cache_warmer")
 

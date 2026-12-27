@@ -38,6 +38,7 @@ def _check_postgres(
             import psycopg2
             config = db_config or {
                 "host": os.getenv("DB_HOST", "postgres"),
+                "port": os.getenv("DB_PORT", "5432"),
                 "dbname": os.getenv("DB_NAME", "ai_os"),
                 "user": os.getenv("DB_USER", "postgres"),
                 "password": os.getenv("DB_PASSWORD", "postgres"),
@@ -73,6 +74,8 @@ def _check_redis(
             redis_client = redis.Redis(
                 host=os.getenv("REDIS_HOST", "redis"),
                 port=int(os.getenv("REDIS_PORT", "6379")),
+                password=os.getenv("REDIS_PASSWORD") or None,
+                socket_connect_timeout=3,
                 decode_responses=True,
             )
         result = redis_client.ping()
@@ -186,7 +189,7 @@ def get_health_response(
     statuses = [c.get("status") for c in checks.values()]
     if all(s == "ok" for s in statuses):
         overall = "healthy"
-    elif any(s == "error" for s in statuses):
+    elif any(checks[k]["status"] == "error" for k in ("database", "redis")):
         overall = "unhealthy"
     else:
         overall = "degraded"

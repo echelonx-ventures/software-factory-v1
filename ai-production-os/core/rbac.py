@@ -71,6 +71,19 @@ async def get_user_org_role(
     return row[0] if row else None
 
 
+async def get_default_org_id(session: AsyncSession, user_id: str) -> Optional[str]:
+    """Return the organization the user joined first, or ``None``."""
+    result = await session.execute(
+        text(
+            "SELECT org_id FROM org_members WHERE user_id = :uid "
+            "ORDER BY created_at, id LIMIT 1"
+        ),
+        {"uid": uuid.UUID(user_id)},
+    )
+    org_id = result.scalar()
+    return str(org_id) if org_id else None
+
+
 async def can_create_project(
     session: AsyncSession,
     user_id: str,

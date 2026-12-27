@@ -30,6 +30,7 @@ logger = structlog.get_logger("worker.pool")
 WORKER_COUNT = int(os.getenv("WORKER_COUNT", "3"))
 POLL_INTERVAL = float(os.getenv("WORKER_POLL_INTERVAL", "2"))
 DEQUEUE_TIMEOUT = int(os.getenv("DEQUEUE_TIMEOUT", "5"))
+REAP_INTERVAL = 30  # seconds
 
 # ---------------------------------------------------------------------------
 # Health tracking
@@ -110,6 +111,16 @@ class WorkerThread(threading.Thread):
 
                 job_id = job.get("id", "unknown")
                 self.health.update(self.worker_id, status="running", current_job=job_id)
+
+                if job.get("type") == "project_build":
+                    from workers.project_builder import run_project_build
+
+                    # Records its own outcome; failed builds are retried by the user
+                    outcome = run_project_build(job)
+                    self._jobs_processed += outcome == "done"
+                    self._jobs_failed += outcome == "failed"
+                    continue
+
                 mark_running(job_id, job)
 
                 logger.info("job_dequeued", worker_id=self.worker_id, job_id=job_id)
@@ -161,6 +172,7 @@ class WorkerThread(threading.Thread):
                     job_id=job_id,
                     error=str(exc),
                 )
+                self._stop_event.wait(self.poll_interval)  # don't spin on a lasting fault
             finally:
                 if job:
                     try:
@@ -215,6 +227,8 @@ class WorkerPool:
             self._threads.append(t)
             t.start()
 
+        threading.Thread(target=self._reap_loop, daemon=True, name="build-reaper").start()
+
         # Register signal handlers for graceful shutdown
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -244,6 +258,21 @@ class WorkerPool:
 
         self._threads.clear()
         logger.info("pool_stopped")
+
+    def _reap_loop(self) -> None:
+        """Periodically fail builds whose worker died."""
+        from workers.distributed_queue import get_queue_depth, is_redis_available
+        from workers.project_builder import fail_interrupted_builds
+
+        while self._running:
+            try:
+                if is_redis_available():
+                    count = fail_interrupted_builds(queue_is_empty=get_queue_depth() == 0)
+                    if count:
+                        logger.warning("interrupted_builds_failed", count=count)
+            except Exception as exc:
+                logger.error("build_reaper_error", error=str(exc))
+            time.sleep(REAP_INTERVAL)
 
     def status(self) -> dict:
         """Return pool status summary."""
