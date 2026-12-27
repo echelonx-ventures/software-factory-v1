@@ -30,6 +30,7 @@ logger = structlog.get_logger("worker.pool")
 WORKER_COUNT = int(os.getenv("WORKER_COUNT", "3"))
 POLL_INTERVAL = float(os.getenv("WORKER_POLL_INTERVAL", "2"))
 DEQUEUE_TIMEOUT = int(os.getenv("DEQUEUE_TIMEOUT", "5"))
+REAP_INTERVAL = 30  # seconds
 
 # ---------------------------------------------------------------------------
 # Health tracking
@@ -99,9 +100,8 @@ class WorkerThread(threading.Thread):
         while not self._stop_event.is_set():
             job = None
             try:
-                from workers.distributed_queue import dequeue, mark_running, unmark_running
-                from workers.worker_engine import run_job_with_retry
-                from workers.dead_letter import move_to_dlq, MAX_RETRIES
+                from workers.distributed_queue import dequeue, mark_running
+                from workers.project_builder import run_project_build
 
                 job = dequeue(timeout=min(self.dequeue_timeout, 2))
                 if job is None:
@@ -110,47 +110,12 @@ class WorkerThread(threading.Thread):
 
                 job_id = job.get("id", "unknown")
                 self.health.update(self.worker_id, status="running", current_job=job_id)
+
                 mark_running(job_id, job)
-
-                logger.info("job_dequeued", worker_id=self.worker_id, job_id=job_id)
-
-                # Execute the job with retry
-                job_dir = ""  # worker_engine handles output dir creation
-                result = run_job_with_retry(job, job_dir)
-
-                # Update job status in queue
-                result["worker_id"] = self.worker_id
-                if result.get("status") == "done":
-                    self._jobs_processed += 1
-                    logger.info("job_completed", worker_id=self.worker_id, job_id=job_id)
-                elif result.get("status") == "partial":
-                    self._jobs_processed += 1
-                    logger.warning("job_partial", worker_id=self.worker_id, job_id=job_id)
-                else:
-                    retries = job.get("retries", 0) + 1
-                    job["retries"] = retries
-                    if retries >= MAX_RETRIES:
-                        error_msg = result.get("error", "unknown error")
-                        move_to_dlq(job_id, error_msg, job, retries)
-                        self._jobs_failed += 1
-                        logger.error(
-                            "job_moved_to_dlq",
-                            worker_id=self.worker_id,
-                            job_id=job_id,
-                            retries=retries,
-                        )
-                    else:
-                        # Re-enqueue for retry
-                        from workers.distributed_queue import enqueue
-                        job["status"] = "queued"
-                        enqueue(job)
-                        self._jobs_failed += 1
-                        logger.info(
-                            "job_requeued",
-                            worker_id=self.worker_id,
-                            job_id=job_id,
-                            retries=retries,
-                        )
+                # Records its own outcome; failed builds are retried by the user
+                outcome = run_project_build(job)
+                self._jobs_processed += outcome == "done"
+                self._jobs_failed += outcome == "failed"
 
             except Exception as exc:
                 self._jobs_failed += 1
@@ -161,6 +126,7 @@ class WorkerThread(threading.Thread):
                     job_id=job_id,
                     error=str(exc),
                 )
+                self._stop_event.wait(self.poll_interval)  # don't spin on a lasting fault
             finally:
                 if job:
                     try:
@@ -215,6 +181,8 @@ class WorkerPool:
             self._threads.append(t)
             t.start()
 
+        threading.Thread(target=self._reap_loop, daemon=True, name="build-reaper").start()
+
         # Register signal handlers for graceful shutdown
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -244,6 +212,21 @@ class WorkerPool:
 
         self._threads.clear()
         logger.info("pool_stopped")
+
+    def _reap_loop(self) -> None:
+        """Periodically fail builds whose worker died."""
+        from workers.distributed_queue import get_queue_depth, is_redis_available
+        from workers.project_builder import fail_interrupted_builds
+
+        while self._running:
+            try:
+                if is_redis_available():
+                    count = fail_interrupted_builds(queue_is_empty=get_queue_depth() == 0)
+                    if count:
+                        logger.warning("interrupted_builds_failed", count=count)
+            except Exception as exc:
+                logger.error("build_reaper_error", error=str(exc))
+            time.sleep(REAP_INTERVAL)
 
     def status(self) -> dict:
         """Return pool status summary."""

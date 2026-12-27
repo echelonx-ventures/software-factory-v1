@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { AuthProvider } from "@/lib/auth";
+import { getSite } from "@/lib/get-site";
+import { SiteProvider } from "@/lib/site";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -12,23 +15,28 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-export const metadata: Metadata = {
-  title: "Software Factory - AI-Powered Development",
-  description: "Build production-ready software with AI. Automated planning, coding, QA, and deployment.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await getSite();
+  return site ? { title: `${site.site_name} - ${site.headline}`, description: site.tagline } : {};
+}
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const site = await getSite();
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full bg-[var(--background)] text-[var(--foreground)]">
-        {children}
+        {site ? (
+          <SiteProvider site={site}>
+            <AuthProvider>{children}</AuthProvider>
+          </SiteProvider>
+        ) : (
+          <main className="min-h-screen flex items-center justify-center p-6 text-center text-zinc-300">
+            We&apos;re temporarily unavailable. Please try again in a few minutes.
+          </main>
+        )}
       </body>
     </html>
   );

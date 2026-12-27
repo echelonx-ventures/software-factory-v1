@@ -114,7 +114,6 @@ class LoggingMiddleware:
         finally:
             duration_ms = (time.perf_counter() - start) * 1000
             status_code = scope.get("asgi", {}).get("http_version", "")
-            structlog.contextvars.unbind("duration_ms")
             structlog.get_logger(SERVICE_NAME).info(
                 "request_completed",
                 method=request.method,

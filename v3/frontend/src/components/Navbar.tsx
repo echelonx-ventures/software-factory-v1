@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useAuth } from "@/lib/auth";
-import { LayoutDashboard, FolderOpen, Settings, CreditCard, LogOut, Menu, X } from "lucide-react";
+import { LayoutDashboard, FolderOpen, Settings, CreditCard, LogOut, Menu, ShieldCheck, X } from "lucide-react";
+import { useSite } from "@/lib/site";
 import { useState } from "react";
 
-const navLinks = [
+const NAV_LINKS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/projects", label: "Projects", icon: FolderOpen },
   { href: "/billing", label: "Billing", icon: CreditCard },
@@ -14,6 +15,10 @@ const navLinks = [
 
 export default function Navbar() {
   const { user, logout } = useAuth();
+  const { site_name } = useSite();
+  const navLinks = user?.is_platform_admin
+    ? [...NAV_LINKS, { href: "/admin/providers", label: "Admin", icon: ShieldCheck }]
+    : NAV_LINKS;
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -22,8 +27,7 @@ export default function Navbar() {
         <div className="flex h-16 items-center justify-between">
           {/* Logo */}
           <Link href="/" className="flex items-center gap-2 text-lg font-bold">
-            <span className="text-[var(--primary)]">SF</span>
-            <span className="hidden sm:inline">Software Factory</span>
+            <span>{site_name}</span>
           </Link>
 
           {/* Desktop nav */}

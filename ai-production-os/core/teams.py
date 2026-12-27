@@ -19,6 +19,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config_store import get_plan, setting
+
 logger = structlog.get_logger("teams")
 
 # ---------------------------------------------------------------------------
@@ -48,7 +50,6 @@ async def create_org(
     name: str,
     slug: str,
     owner_user_id: str,
-    plan: str = "starter",
 ) -> str:
     """
     Create a new organization.
@@ -62,8 +63,6 @@ async def create_org(
         URL-friendly unique identifier.
     owner_user_id : str
         UUID of the user who owns this org.
-    plan : str
-        Billing plan (starter, growth, pro, enterprise).
 
     Returns
     -------
@@ -73,8 +72,21 @@ async def create_org(
     Raises
     ------
     ValueError
-        If the slug is already taken.
+        If the slug is already taken, or the user owns too many organizations.
     """
+    # Each organization gets its own monthly builds, so without a cap one
+    # person could create organizations for unlimited builds
+    await session.execute(
+        text("SELECT 1 FROM users WHERE id = :uid FOR UPDATE"), {"uid": uuid.UUID(owner_user_id)}
+    )
+    owned = await session.execute(
+        text("SELECT COUNT(*) FROM organizations WHERE owner_id = :uid"),
+        {"uid": uuid.UUID(owner_user_id)},
+    )
+    max_owned = setting("max_organizations")
+    if owned.scalar() >= max_owned:
+        raise ValueError(f"You can own at most {max_owned} organizations")
+
     org_id = str(uuid.uuid4())
 
     try:
@@ -88,7 +100,7 @@ async def create_org(
                 "name": name,
                 "slug": slug,
                 "owner_id": uuid.UUID(owner_user_id),
-                "plan": plan,
+                "plan": get_plan(None).code,
             },
         )
 

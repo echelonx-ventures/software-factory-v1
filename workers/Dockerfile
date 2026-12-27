@@ -1,23 +1,19 @@
+# Build from the repository root: docker build -f workers/Dockerfile .
 FROM python:3.11-slim
 
 WORKDIR /app
-RUN useradd --create-home appuser
+
+COPY workers/requirements.txt workers/requirements.txt
+RUN pip install --no-cache-dir -r workers/requirements.txt
+
+COPY workers/ workers/
+COPY ai-production-os/platform_config/ platform_config/
+
+# Same user id as the API image, because both use the /data volume
+RUN useradd --create-home appuser && mkdir -p /data/outputs && chown -R appuser /data
 USER appuser
 
-# Copy worker dependencies first (layer caching)
-COPY workers/requirements.txt /app/workers/requirements.txt
-RUN pip install --no-cache-dir -r /app/workers/requirements.txt
-
-# Copy worker source code
-COPY workers/ /app/workers/
-
-# Copy ai-production-os core for shared logging config
-COPY ai-production-os/core/ /app/ai_production_os/core/
-RUN touch /app/ai_production_os/__init__.py
-
-# Create output and log directories
-RUN mkdir -p /app/outputs /app/logs
-
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app \
+    OUTPUTS_DIR=/data/outputs
 
 CMD ["python", "workers/worker.py"]

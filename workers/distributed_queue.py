@@ -37,7 +37,6 @@ DEQUEUE_TIMEOUT = int(os.getenv("DEQUEUE_TIMEOUT", "5"))
 
 _pool: Optional[redis.ConnectionPool] = None
 _client: Optional[redis.Redis] = None
-_fallback_mode: bool = False
 _fallback_queue: list[dict] = []
 _fallback_running: dict[str, dict] = {}
 
@@ -58,30 +57,17 @@ def _get_pool() -> redis.ConnectionPool:
 
 def _get_client() -> redis.Redis:
     """Return (or create) a singleton Redis client using the pool."""
-    global _client, _fallback_mode
+    global _client
     if _client is None:
-        try:
-            pool = _get_pool()
-            _client = redis.Redis(connection_pool=pool)
-            _client.ping()  # verify connectivity
-        except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+        _client = redis.Redis(connection_pool=_get_pool())
     return _client
 
 
 def is_redis_available() -> bool:
-    """Check if Redis is reachable."""
-    global _fallback_mode
-    if _fallback_mode:
-        return False
+    """Check if Redis is reachable right now (so workers recover from outages)."""
     try:
-        client = _get_client()
-        if _fallback_mode:
-            return False
-        client.ping()
-        return True
-    except (redis.ConnectionError, redis.TimeoutError, AttributeError):
-        _fallback_mode = True
+        return bool(_get_client().ping())
+    except (redis.ConnectionError, redis.TimeoutError):
         return False
 
 
@@ -112,7 +98,7 @@ def enqueue(job_data: dict) -> str:
             _set_status(job_id, "queued", job_data)
             return job_id
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
 
     # Fallback: in-memory list
     _fallback_queue.append(job_data)
@@ -136,7 +122,7 @@ def dequeue(timeout: int = DEQUEUE_TIMEOUT) -> Optional[dict]:
                 return job
             return None
         except (redis.ConnectionError, redis.TimeoutError, json.JSONDecodeError):
-            _fallback_mode = True
+            pass
 
     # Fallback: pop from in-memory list
     if _fallback_queue:
@@ -152,7 +138,7 @@ def get_queue_depth() -> int:
             client = _get_client()
             return client.llen(REDIS_QUEUE_KEY)
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
     return len(_fallback_queue)
 
 
@@ -179,7 +165,7 @@ def mark_running(job_id: str, job_data: Optional[dict] = None) -> None:
             _set_status(job_id, "running", status_data)
             return
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
 
     _fallback_running[job_id] = status_data
 
@@ -192,7 +178,7 @@ def unmark_running(job_id: str) -> None:
             client.hdel(REDIS_RUNNING_KEY, job_id)
             return
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
 
     _fallback_running.pop(job_id, None)
 
@@ -205,7 +191,7 @@ def get_running_jobs() -> dict:
             raw = client.hgetall(REDIS_RUNNING_KEY)
             return {k: json.loads(v) for k, v in raw.items()}
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
 
     return dict(_fallback_running)
 
@@ -232,7 +218,7 @@ def _set_status(job_id: str, status: str, data: Optional[dict] = None) -> None:
             client.set(key, json.dumps(status_record), ex=86400)  # 24h TTL
             return
         except (redis.ConnectionError, redis.TimeoutError):
-            _fallback_mode = True
+            pass
 
 
 def get_status(job_id: str) -> Optional[dict]:
@@ -246,7 +232,7 @@ def get_status(job_id: str) -> Optional[dict]:
                 return json.loads(raw)
             return None
         except (redis.ConnectionError, redis.TimeoutError, json.JSONDecodeError):
-            _fallback_mode = True
+            pass
     return None
 
 
@@ -283,5 +269,5 @@ def requeue_failed(job_id: str) -> bool:
                 return True
         return False
     except (redis.ConnectionError, redis.TimeoutError, json.JSONDecodeError):
-        _fallback_mode = True
+        pass
         return False

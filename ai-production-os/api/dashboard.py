@@ -26,8 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
-from core.billing import get_monthly_usage, TIER_QUOTAS, TIER_COSTS
-from core.rbac import get_user_org_role, verify_org_access
+from core.billing import get_monthly_usage
+from core.config_store import get_plan
+from core.rbac import get_user_org_role, verify_org_access, require_platform_admin
 
 logger = structlog.get_logger("dashboard_api")
 
@@ -115,8 +116,8 @@ async def dashboard_overview(
     usage = await get_monthly_usage(session, org_id)
 
     # Monthly cost
-    plan = usage.get("plan", "starter")
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = usage["plan"]
+    subscription = get_plan(plan).price_monthly
     total_cost = subscription + usage.get("cost_usd", 0.0)
 
     # Active and total projects
@@ -221,8 +222,8 @@ async def dashboard_cost(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
+    subscription = get_plan(plan).price_monthly
 
     # Cost by project
     by_project_result = await session.execute(
@@ -293,9 +294,9 @@ async def dashboard_quota(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
 
-    tier = TIER_QUOTAS.get(plan, TIER_QUOTAS["starter"])
+    tier = get_plan(plan).quotas
 
     # Check each resource
     builds_check = await __import__("core.billing", fromlist=["check_quota"]).check_quota(
@@ -335,11 +336,10 @@ async def dashboard_quota(
 @router.get("/metrics")
 async def dashboard_metrics(
     session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_platform_admin),
 ) -> SystemMetrics:
     """Get system-level metrics (queue depth, worker count, error rate)."""
     # Verify user is at least a member of some org (basic auth check)
-    user_id = user["user_id"]
 
     queue_depth = 0
     worker_count = 0

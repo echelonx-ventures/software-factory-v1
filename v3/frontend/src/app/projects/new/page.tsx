@@ -4,70 +4,39 @@ import { useState } from "react";
 import { useAuth } from "@/lib/auth";
 import Navbar from "@/components/Navbar";
 import PromptInput from "@/components/PromptInput";
-import CostEstimate from "@/components/CostEstimate";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft, Loader2 } from "lucide-react";
-import { createProject } from "@/lib/api";
-
-const TEMPLATES = [
-  { id: "blank", label: "Blank Project", description: "Start from scratch" },
-  { id: "saas", label: "SaaS Dashboard", description: "Analytics, auth, billing" },
-  { id: "ecommerce", label: "E-Commerce", description: "Store, cart, checkout" },
-  { id: "api", label: "REST API", description: "Backend-only project" },
-  { id: "social", label: "Social Platform", description: "Posts, comments, feed" },
-];
-
-const MODULES = [
-  { id: "frontend", label: "Frontend (React)" },
-  { id: "backend", label: "Backend (FastAPI)" },
-  { id: "database", label: "Database Schema" },
-  { id: "auth", label: "Authentication" },
-  { id: "qa", label: "QA & Testing" },
-  { id: "security", label: "Security Scan" },
-  { id: "deploy", label: "Deployment Config" },
-];
+import { buildProject, createProject, errorMessage } from "@/lib/api";
 
 export default function NewProjectPage() {
   const { loading } = useAuth();
+  const router = useRouter();
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [template, setTemplate] = useState("blank");
-  const [selectedModules, setSelectedModules] = useState<string[]>([
-    "frontend",
-    "backend",
-    "database",
-    "qa",
-  ]);
-  const [analyzing, setAnalyzing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
-  const estimatedCost =
-    10 +
-    selectedModules.length * 5 +
-    (template !== "blank" ? 5 : 0);
-
-  const toggleModule = (id: string) => {
-    setSelectedModules((prev) =>
-      prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]
-    );
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !prompt.trim()) return;
-
     setError("");
     setCreating(true);
-
+    let id: string;
     try {
-      const data = await createProject(name, prompt);
-      window.location.href = `/projects/${data.id || data.project_id}`;
-    } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || "Failed to create project");
-    } finally {
+      id = (await createProject(name.trim(), prompt.trim())).id;
+    } catch (err) {
+      setError(errorMessage(err));
       setCreating(false);
+      return;
     }
+    try {
+      await buildProject(id);
+    } catch (err) {
+      // The project is saved; its page explains and offers the build again
+      router.push(`/projects/${id}?error=${encodeURIComponent(errorMessage(err))}`);
+      return;
+    }
+    router.push(`/projects/${id}`);
   };
 
   if (loading) {
@@ -94,7 +63,7 @@ export default function NewProjectPage() {
         <div className="mb-8">
           <h1 className="text-2xl font-bold text-white">Create New Project</h1>
           <p className="text-zinc-400 mt-1">
-            Describe what you want to build and select modules
+            Describe what the app should store and what people should be able to do
           </p>
         </div>
 
@@ -107,10 +76,12 @@ export default function NewProjectPage() {
 
           {/* Project name */}
           <div>
-            <label className="block text-sm font-medium text-zinc-300 mb-1.5">
+            <label htmlFor="name" className="block text-sm font-medium text-zinc-300 mb-1.5">
               Project Name
             </label>
             <input
+              id="name"
+              maxLength={200}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="my-awesome-app"
@@ -122,67 +93,11 @@ export default function NewProjectPage() {
           {/* Prompt */}
           <PromptInput value={prompt} onChange={setPrompt} />
 
-          {/* Template selector */}
-          <div>
-            <label className="block text-sm font-medium text-zinc-300 mb-3">
-              Template
-            </label>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {TEMPLATES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTemplate(t.id)}
-                  className={`p-3 rounded-xl border text-left transition-all ${
-                    template === t.id
-                      ? "border-sky-500 bg-sky-500/10"
-                      : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700"
-                  }`}
-                >
-                  <p className="text-sm font-medium text-white">{t.label}</p>
-                  <p className="text-xs text-zinc-500 mt-0.5">{t.description}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Module selector */}
-          <div>
-            <label className="block text-sm font-medium text-zinc-300 mb-3">
-              Modules
-            </label>
-            <div className="grid sm:grid-cols-2 gap-2">
-              {MODULES.map((m) => (
-                <label
-                  key={m.id}
-                  className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-all ${
-                    selectedModules.includes(m.id)
-                      ? "border-sky-500/50 bg-sky-500/5"
-                      : "border-zinc-800 hover:border-zinc-700"
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedModules.includes(m.id)}
-                    onChange={() => toggleModule(m.id)}
-                    className="w-4 h-4 rounded border-zinc-700 bg-zinc-900 text-sky-500 focus:ring-sky-500"
-                  />
-                  <span className="text-sm text-zinc-300">{m.label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          {/* Cost estimate */}
-          <CostEstimate
-            estimatedCost={estimatedCost}
-            confidence="medium"
-            breakdown={[
-              { label: "Base cost", cost: 10 },
-              { label: `Modules (${selectedModules.length})`, cost: selectedModules.length * 5 },
-              { label: "Template", cost: template !== "blank" ? 5 : 0 },
-            ]}
-          />
+          <p className="text-sm text-zinc-500">
+            You get a complete web app to download and run: a Python (FastAPI) backend with a
+            SQLite database, a web page to use it, and Docker files. Builds usually take several
+            minutes.
+          </p>
 
           {/* Submit */}
           <div className="flex items-center gap-3 pt-4">
@@ -194,7 +109,7 @@ export default function NewProjectPage() {
               {creating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Building...
+                  Starting build...
                 </>
               ) : (
                 "Build Project"

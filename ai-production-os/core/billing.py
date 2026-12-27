@@ -4,105 +4,20 @@ Billing & Metering System for AI Production OS.
 Tracks usage-based metering (builds, tokens, API requests) per organization
 and enforces pricing-tier quotas. Writes events to the billing_events table.
 
-All pricing tiers are loaded from billing/pricing.json.
+Prices and quotas come from the plans saved in the admin panel.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# ---------------------------------------------------------------------------
-# Pricing configuration
-# ---------------------------------------------------------------------------
-
-_PRICING_FILE = Path(__file__).resolve().parent.parent / "billing" / "pricing.json"
-
-# Default pricing tiers (matches billing/pricing.json)
-DEFAULT_PRICING: Dict[str, int] = {
-    "starter": 199,
-    "growth": 999,
-    "pro": 2999,
-    "enterprise": 10000,
-}
-
-# Default quota definitions per tier (monthly limits, used as fallback)
-# Builds per month | Token budget (thousands) | API requests (millions)
-DEFAULT_QUOTAS: Dict[str, Dict[str, Optional[int]]] = {
-    "starter":  {"builds": 10,    "tokens_k": 100,   "api_requests": 1_000_000},
-    "growth":   {"builds": 50,    "tokens_k": 500,   "api_requests": 5_000_000},
-    "pro":      {"builds": 200,   "tokens_k": 2000,  "api_requests": 20_000_000},
-    "enterprise": {"builds": None, "tokens_k": None, "api_requests": None},  # unlimited
-}
-
-
-def load_pricing() -> tuple[Dict[str, int], Dict[str, Dict[str, Optional[int]]]]:
-    """
-    Load pricing from billing/pricing.json, falling back to defaults.
-
-    Supports two formats:
-    1. New nested format: {"tiers": {"starter": {"monthly_cost": 199, "quotas": {...}}}}
-    2. Legacy flat format: {"starter": 199, "growth": 999, ...}
-
-    Returns
-    -------
-    tuple[dict, dict]
-        (pricing_costs, tier_quotas)
-    """
-    try:
-        with open(_PRICING_FILE, "r") as f:
-            data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return DEFAULT_PRICING.copy(), {k: v.copy() for k, v in DEFAULT_QUOTAS.items()}
-
-    costs: Dict[str, int] = {}
-    quotas: Dict[str, Dict[str, Optional[int]]] = {}
-
-    if "tiers" in data:
-        # New nested format
-        for tier_key, tier_data in data["tiers"].items():
-            key = tier_key.lower()
-            costs[key] = int(tier_data.get("monthly_cost", DEFAULT_PRICING.get(key, 0)))
-            tier_quotas_raw = tier_data.get("quotas", {})
-            quotas[key] = {
-                "builds": tier_quotas_raw.get("builds"),
-                "tokens_k": tier_quotas_raw.get("tokens_k"),
-                "api_requests": tier_quotas_raw.get("api_requests"),
-            }
-    else:
-        # Legacy flat format: {"starter": 199, ...}
-        costs = {k.lower(): int(v) for k, v in data.items()}
-        quotas = {k: v.copy() for k, v in DEFAULT_QUOTAS.items()}
-
-    # Fill in missing tiers from defaults
-    for key in DEFAULT_PRICING:
-        if key not in costs:
-            costs[key] = DEFAULT_PRICING[key]
-        if key not in quotas:
-            quotas[key] = DEFAULT_QUOTAS.get(key, {"builds": None, "tokens_k": None, "api_requests": None}).copy()
-
-    return costs, quotas
-
-
-_LOADED_PRICING, _LOADED_QUOTAS = load_pricing()
-PRICING: Dict[str, int] = _LOADED_PRICING
-TIER_QUOTAS: Dict[str, Dict[str, Optional[int]]] = _LOADED_QUOTAS
-
-# Monthly subscription cost per tier
-TIER_COSTS: Dict[str, float] = {
-    "starter": float(PRICING.get("starter", DEFAULT_PRICING["starter"])),
-    "growth": float(PRICING.get("growth", DEFAULT_PRICING["growth"])),
-    "pro": float(PRICING.get("pro", DEFAULT_PRICING["pro"])),
-    "enterprise": float(PRICING.get("enterprise", DEFAULT_PRICING["enterprise"])),
-}
+from core.config_store import get_plan
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -115,15 +30,12 @@ def _current_month_start() -> datetime:
 
 
 async def _org_plan(session: AsyncSession, org_id: str) -> str:
-    """Return the plan slug for the given org (default 'starter')."""
+    """Return the code of the organization's plan."""
     result = await session.execute(
         text("SELECT plan FROM organizations WHERE id = :oid"),
         {"oid": uuid.UUID(org_id)},
     )
-    row = result.fetchone()
-    if row is None:
-        return "starter"
-    return row[0].lower()
+    return get_plan(result.scalar()).code
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +73,7 @@ async def check_quota(
     elif resource == "api_requests":
         quota_key = "api_requests"
 
-    tier = TIER_QUOTAS.get(plan, TIER_QUOTAS["starter"])
+    tier = get_plan(plan).quotas
     limit = tier.get(quota_key)  # None for enterprise
 
     month_start = _current_month_start()
@@ -245,9 +157,8 @@ async def record_build(
         "build_duration_ms": build_duration_ms,
     }
 
-    # Compute cost estimate based on token usage (rough: $0.00001/token)
-    amount = float(Decimal(str(token_cost)) * Decimal("0.00001"))
-    amount = float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    # The worker fills in the real amount once the build is finished
+    amount = 0
 
     await session.execute(
         text(
@@ -386,7 +297,7 @@ async def get_monthly_cost(
         ``{"subscription": float, "usage": float, "total": float}``
     """
     plan = await _org_plan(session, org_id)
-    subscription = TIER_COSTS.get(plan, 0.0)
+    subscription = get_plan(plan).price_monthly
 
     month_start = _current_month_start()
     usage_result = await session.execute(

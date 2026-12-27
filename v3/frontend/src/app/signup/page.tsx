@@ -4,15 +4,20 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useAuth } from "@/lib/auth";
+import { ApiError, errorMessage, signup } from "@/lib/api";
 import { Loader2, Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
+import AuthCard from "@/components/AuthCard";
+import SignInProviders from "@/components/SignInProviders";
+import { passwordSchema } from "@/lib/password";
+import { useSite } from "@/lib/site";
 
-const signupSchema = z
+const signupSchema = (minLength: number) =>
+  z
   .object({
     name: z.string().min(2, "Name must be at least 2 characters"),
     email: z.string().email("Invalid email address"),
-    password: z.string().min(6, "Password must be at least 6 characters"),
+    password: passwordSchema(minLength),
     confirmPassword: z.string(),
   })
   .refine((data) => data.password === data.confirmPassword, {
@@ -20,10 +25,11 @@ const signupSchema = z
     path: ["confirmPassword"],
   });
 
-type SignupFormData = z.infer<typeof signupSchema>;
+type SignupFormData = z.infer<ReturnType<typeof signupSchema>>;
 
 export default function SignupPage() {
-  const { signup } = useAuth();
+  const site = useSite();
+  const { site_name } = site;
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,7 +39,7 @@ export default function SignupPage() {
     handleSubmit,
     formState: { errors },
   } = useForm<SignupFormData>({
-    resolver: zodResolver(signupSchema),
+    resolver: zodResolver(signupSchema(site.password_min_length)),
   });
 
   const onSubmit = async (data: SignupFormData) => {
@@ -41,21 +47,28 @@ export default function SignupPage() {
     setLoading(true);
     try {
       await signup(data.email, data.password, data.name);
-      window.location.href = "/dashboard";
-    } catch (err: any) {
-      setError(err.response?.data?.detail || "Signup failed. Please try again.");
-    } finally {
+      window.location.assign(site.setup_required ? "/setup" : "/dashboard");
+    } catch (err) {
+      const violations = err instanceof ApiError ? err.violations : [];
+      setError(violations.length ? violations.join(". ") : errorMessage(err));
       setLoading(false);
     }
   };
+
+  if (!site.signup_enabled && !site.setup_required) {
+    return (
+      <AuthCard title="Sign-up is closed">
+        <p className="text-center text-zinc-300">New accounts are not being accepted at the moment.</p>
+      </AuthCard>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center px-4">
       <div className="w-full max-w-md space-y-8">
         <div className="text-center">
           <Link href="/" className="inline-flex items-center gap-2 text-lg font-bold mb-6">
-            <span className="text-sky-400">SF</span>
-            <span>Software Factory</span>
+            <span>{site_name}</span>
           </Link>
           <h1 className="text-2xl font-bold text-white">Create your account</h1>
           <p className="text-zinc-400 mt-2">Start building with AI today</p>
@@ -63,7 +76,7 @@ export default function SignupPage() {
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
           {error && (
-            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+            <div role="alert" className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
               {error}
             </div>
           )}
@@ -75,6 +88,7 @@ export default function SignupPage() {
             <input
               id="name"
               type="text"
+              autoComplete="name"
               {...register("name")}
               className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all"
               placeholder="Your name"
@@ -91,6 +105,7 @@ export default function SignupPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               {...register("email")}
               className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all"
               placeholder="you@example.com"
@@ -108,12 +123,14 @@ export default function SignupPage() {
               <input
                 id="password"
                 type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
                 {...register("password")}
                 className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all pr-11"
-                placeholder="At least 6 characters"
+                placeholder={`At least ${site.password_min_length} characters`}
               />
               <button
                 type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
               >
@@ -132,6 +149,7 @@ export default function SignupPage() {
             <input
               id="confirmPassword"
               type="password"
+              autoComplete="new-password"
               {...register("confirmPassword")}
               className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 focus:border-sky-500 transition-all"
               placeholder="Confirm your password"
@@ -156,6 +174,8 @@ export default function SignupPage() {
             )}
           </button>
         </form>
+
+        <SignInProviders />
 
         <p className="text-center text-sm text-zinc-500">
           Already have an account?{" "}

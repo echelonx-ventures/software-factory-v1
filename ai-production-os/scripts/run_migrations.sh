@@ -26,7 +26,7 @@ MIGRATIONS_DIR="$(cd "$(dirname "$0")/../migrations" && pwd)"
 
 export PGPASSWORD="$DB_PASSWORD"
 
-psql_cmd="psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d $DB_NAME"
+psql_cmd="psql -v ON_ERROR_STOP=1 -h $DB_HOST -p $DB_PORT -U $DB_USER -d $DB_NAME"
 
 echo "============================================"
 echo " AI Production OS - Database Migration Runner"
@@ -66,8 +66,9 @@ for migration in $MIGRATION_FILES; do
     fi
 
     echo "  APPLY: $filename"
-    $psql_cmd -f "$migration"
-    $psql_cmd -c "INSERT INTO schema_migrations (filename) VALUES ('$filename');"
+    # One transaction: a migration is recorded only if all of it applied
+    $psql_cmd --single-transaction -f "$migration" \
+        -c "INSERT INTO schema_migrations (filename) VALUES ('$filename');"
 done
 
 # Verify tables exist

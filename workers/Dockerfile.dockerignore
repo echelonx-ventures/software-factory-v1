@@ -1,0 +1,5 @@
+*
+!workers
+!ai-production-os/platform_config
+**/__pycache__
+workers/tests

@@ -20,14 +20,9 @@ from core.cost_analytics import (
     get_org_monthly_cost,
     get_cost_by_module,
     get_cost_by_model,
-    estimate_project_cost,
 )
 
 router = APIRouter(prefix="/cost", tags=["cost-analytics"])
-
-
-class EstimateRequest(BaseModel):
-    prompt: str = Field(..., max_length=10000)
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +77,7 @@ async def api_cost_by_module(
     user: dict = Depends(get_current_user),
 ):
     """Get cost breakdown by module across all projects."""
-    return await get_cost_by_module(session)
+    return await get_cost_by_module(session, user["user_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -95,18 +90,9 @@ async def api_cost_by_model(
     user: dict = Depends(get_current_user),
 ):
     """Get cost breakdown by model across all projects."""
-    return await get_cost_by_model(session)
+    return await get_cost_by_model(session, user["user_id"])
 
 
 # ---------------------------------------------------------------------------
 # POST /cost/estimate
 # ---------------------------------------------------------------------------
-
-@router.post("/estimate")
-async def api_estimate_cost(
-    req: EstimateRequest,
-    session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
-):
-    """Estimate project cost before build."""
-    return await estimate_project_cost(req.prompt, session)

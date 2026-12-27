@@ -4,9 +4,6 @@ Multi-Factor Authentication (MFA) with TOTP.
 Generates TOTP secrets, QR codes for authenticator apps, and verifies
 TOTP codes with clock-skew tolerance.
 
-Environment variables:
-    MFA_ISSUER_NAME - Display name in authenticator app (default: Software Factory)
-
 Dependencies:
     pip install pyotp
 """
@@ -14,16 +11,15 @@ Dependencies:
 from __future__ import annotations
 
 import hashlib
-import os
 import secrets
-from typing import Optional
 
 import pyotp
+
+from core.config_store import setting
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-MFA_ISSUER_NAME: str = os.environ.get("MFA_ISSUER_NAME", "Software Factory")
 MFA_WINDOW: int = 1  # Clock skew tolerance (±1 period)
 
 
@@ -66,7 +62,7 @@ def get_qr_code_url(user_email: str, secret: str) -> str:
     """
     return pyotp.totp.TOTP(secret).provisioning_uri(
         name=user_email,
-        issuer_name=MFA_ISSUER_NAME,
+        issuer_name=setting("site_name"),
     )
 
 
@@ -89,9 +85,7 @@ def verify_totp(secret: str, code: str) -> bool:
         True if the code is valid, False otherwise.
     """
     try:
-        totp = pyotp.TOTP(secret)
-        # verify_with_counter not needed — we use time-based verification
-        return totp.verify(code, valid_window=MFA_WINDOW) is not None
+        return pyotp.TOTP(secret).verify(code, valid_window=MFA_WINDOW)
     except Exception:
         return False
 
@@ -113,7 +107,7 @@ def generate_recovery_codes(count: int = 8) -> list[str]:
     """
     codes = []
     for _ in range(count):
-        codes.append(secrets.token_hex(4).upper())  # 8-char hex codes
+        codes.append(secrets.token_hex(8).upper())  # 64 bits: stored as a fast hash
     return codes
 
 

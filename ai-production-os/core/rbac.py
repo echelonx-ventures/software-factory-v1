@@ -19,8 +19,8 @@ from fastapi import Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import get_current_user
 from core.database import get_db_session
-from core.billing import check_quota
 
 logger = structlog.get_logger("rbac")
 
@@ -71,6 +71,68 @@ async def get_user_org_role(
     return row[0] if row else None
 
 
+async def platform_admin_exists(session: AsyncSession) -> bool:
+    result = await session.execute(text("SELECT 1 FROM users WHERE role = 'platform_admin' LIMIT 1"))
+    return result.first() is not None
+
+
+async def require_platform_admin(
+    user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """
+    FastAPI dependency for operator-only routes.
+
+    The first admin is made on the website's setup page. The role is read from
+    the database on every request.
+    """
+    role = (
+        await session.execute(
+            text("SELECT role FROM users WHERE id = :uid AND status = 'active'"),
+            {"uid": uuid.UUID(user["user_id"])},
+        )
+    ).scalar()
+    if role != "platform_admin":
+        raise HTTPException(status_code=403, detail="Access denied: platform admins only")
+    return user
+
+
+async def verify_can_manage_member(
+    session: AsyncSession,
+    user_id: str,
+    org_id: str,
+    *,
+    target_user_id: Optional[str] = None,
+    new_role: Optional[str] = None,
+) -> None:
+    """
+    Check that a user may change an organization's membership.
+
+    Needs the admin role, and nobody can grant a role above their own or
+    change a member who outranks them. Raises HTTPException(403) otherwise.
+    """
+    role = await verify_org_access(session, user_id, org_id, minimum_role="admin")
+    if new_role is not None and not _meets_minimum(role, new_role):
+        raise HTTPException(status_code=403, detail="You cannot grant a role above your own")
+    if target_user_id is not None:
+        target_role = await get_user_org_role(session, org_id, target_user_id)
+        if target_role is not None and not _meets_minimum(role, target_role):
+            raise HTTPException(status_code=403, detail="You cannot change a member above your role")
+
+
+async def get_default_org_id(session: AsyncSession, user_id: str) -> Optional[str]:
+    """Return the organization the user joined first, or ``None``."""
+    result = await session.execute(
+        text(
+            "SELECT org_id FROM org_members WHERE user_id = :uid "
+            "ORDER BY created_at, id LIMIT 1"
+        ),
+        {"uid": uuid.UUID(user_id)},
+    )
+    org_id = result.scalar()
+    return str(org_id) if org_id else None
+
+
 async def can_create_project(
     session: AsyncSession,
     user_id: str,
@@ -79,9 +141,7 @@ async def can_create_project(
     """
     Check whether *user_id* can create a project in *org_id*.
 
-    Requirements:
-    1. User is a member of the organization (role != None).
-    2. Organization is not over its build quota (unless enterprise).
+    Any member except a viewer can. Quotas apply to builds, not to projects.
 
     Returns
     -------
@@ -94,11 +154,6 @@ async def can_create_project(
 
     # Viewers cannot create projects
     if not _meets_minimum(role, "member"):
-        return False
-
-    # Check build quota
-    quota = await check_quota(session, org_id, resource="builds")
-    if not quota["allowed"]:
         return False
 
     return True

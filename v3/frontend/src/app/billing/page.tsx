@@ -1,221 +1,262 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useAuth } from "@/lib/auth";
+import { useCallback, useEffect, useState } from "react";
+import { FormError } from "@/components/AuthCard";
 import Navbar from "@/components/Navbar";
-import MetricCard from "@/components/MetricCard";
-import Link from "next/link";
+import PlanFeatures from "@/components/PlanFeatures";
+import PaymentPanel from "@/components/PaymentPanel";
+import { primaryButton, secondaryButton } from "@/components/ui";
 import {
-  CreditCard,
-  DollarSign,
-  FileText,
-  ArrowRight,
-  CheckCircle,
-  Loader2,
-} from "lucide-react";
+  ApiError,
+  cancelSubscription,
+  errorMessage,
+  getBilling,
+  getCurrentPlan,
+  getUsage,
+  refreshSubscription,
+  startCheckout,
+  type Billing,
+  type CurrentPlan,
+  type Usage,
+} from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { formatDate, formatPrice } from "@/lib/format";
+import { useSite } from "@/lib/site";
 
-interface BillingData {
-  current_plan: string;
-  monthly_spend: number;
-  included_builds: number;
-  used_builds: number;
-  invoices?: {
-    id: string;
-    date: string;
-    amount: number;
-    status: string;
-  }[];
+function Meter({ label, used, limit }: { label: string; used: number; limit: number | null }) {
+  return (
+    <div className="space-y-2">
+      <p className="flex justify-between text-sm">
+        <span className="text-zinc-400">{label}</span>
+        <span className="text-white">
+          {used.toLocaleString("en")} {limit === null ? "(unlimited)" : `of ${limit.toLocaleString("en")}`}
+        </span>
+      </p>
+      {limit !== null && (
+        <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
+          <div
+            className={`h-full ${used >= limit ? "bg-red-500" : "bg-sky-500"}`}
+            style={{ width: `${limit ? Math.min(100, (used / limit) * 100) : 100}%` }}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
+const POLL_MS = 5000;
+
 export default function BillingPage() {
-  const { loading } = useAuth();
-  const [data, setData] = useState<BillingData | null>(null);
+  const { user } = useAuth();
+  const { plans, support_email } = useSite();
+  const [plan, setPlan] = useState<CurrentPlan | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  /** Stays null for members who may not manage billing. */
+  const [billing, setBilling] = useState<Billing | null>(null);
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const orgId = user?.org_id;
+
+  const loadPlan = useCallback(async () => {
+    if (!orgId) return;
+    const [loadedPlan, loadedUsage] = await Promise.all([getCurrentPlan(orgId), getUsage(orgId)]);
+    setPlan(loadedPlan);
+    setUsage(loadedUsage);
+  }, [orgId]);
 
   useEffect(() => {
-    // In production, fetch from /billing API endpoint
-    setData({
-      current_plan: "Starter",
-      monthly_spend: 0,
-      included_builds: 3,
-      used_builds: 1,
-      invoices: [
-        { id: "inv_1", date: "2026-04-01", amount: 0, status: "paid" },
-        { id: "inv_2", date: "2026-03-01", amount: 0, status: "paid" },
-      ],
-    });
-  }, []);
+    if (!orgId) return;
+    Promise.all([getCurrentPlan(orgId), getUsage(orgId)])
+      .then(([loadedPlan, loadedUsage]) => {
+        setPlan(loadedPlan);
+        setUsage(loadedUsage);
+        return getBilling(orgId);
+      })
+      .then(setBilling)
+      .catch((err) => {
+        if (!(err instanceof ApiError && err.status === 403)) setError(errorMessage(err));
+      });
+  }, [orgId]);
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-zinc-500">Loading...</div>
-      </div>
-    );
-  }
+  const pendingId = billing?.pending?.id;
+  useEffect(() => {
+    if (!pendingId) return;
+    const timer = setInterval(() => {
+      refreshSubscription(pendingId)
+        .then((latest) => {
+          setBilling(latest);
+          if (latest.pending?.id !== pendingId) return loadPlan();
+        })
+        .catch(console.error); // tried again by the next tick
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [pendingId, loadPlan]);
 
-  const usagePercent = data
-    ? Math.round((data.used_builds / data.included_builds) * 100)
-    : 0;
+  const run = async (action: () => Promise<Billing>) => {
+    setBusy(true);
+    setError("");
+    try {
+      setBilling(await action());
+      setChoosing(null);
+      await loadPlan();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const nameOf = (code: string) => plans.find((p) => p.code === code)?.name ?? code;
+  const { current, pending, providers = [], payments = [] } = billing ?? {};
 
   return (
     <div className="min-h-screen">
       <Navbar />
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+        <h1 className="text-2xl font-bold text-white">Billing</h1>
+        {error && <FormError>{error}</FormError>}
 
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Billing</h1>
-          <p className="text-zinc-400 text-sm mt-1">
-            Manage your subscription and view invoices
-          </p>
-        </div>
-
-        {error && (
-          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-            {error}
-          </div>
+        {plan && usage && (
+          <section className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/50 space-y-4">
+            <h2 className="text-lg font-semibold text-white">Your plan: {nameOf(plan.plan)}</h2>
+            <Meter label="Builds this month" used={usage.builds} limit={plan.quota.builds} />
+            {plan.quota.tokens_k !== null && (
+              <Meter label="AI tokens this month" used={usage.tokens} limit={plan.quota.tokens_k * 1000} />
+            )}
+            {current && (
+              <div className="pt-2 flex flex-wrap items-center gap-4 text-sm text-zinc-400">
+                <p className={`mr-auto ${current.status === "past_due" ? "text-red-400" : ""}`}>
+                  {current.status === "past_due"
+                    ? `Your last payment did not arrive. Please check it at ${current.provider}.`
+                    : current.cancel_at_period_end
+                      ? `Cancelled. Your plan ends on ${current.period_end ? formatDate(current.period_end) : "the last paid day"}.`
+                      : `${formatPrice(current.amount, current.currency)} per month with ${current.provider}. ` +
+                        `Next payment ${current.period_end ? formatDate(current.period_end) : "in a month"}.`}
+                </p>
+                {!current.cancel_at_period_end && (
+                  <button
+                    className={secondaryButton}
+                    disabled={busy}
+                    onClick={() => {
+                      if (confirm("Cancel your subscription? You keep the plan until the end of the month you paid for.")) {
+                        run(() => cancelSubscription(current.id));
+                      }
+                    }}
+                  >
+                    Cancel subscription
+                  </button>
+                )}
+                {current.instructions && (
+                  <p className="w-full whitespace-pre-wrap">
+                    {current.instructions}
+                    {"\n"}Reference: {current.reference}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
         )}
 
-        {/* Current plan */}
-        <div className="p-6 rounded-xl border border-sky-500/30 bg-sky-500/5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <CreditCard className="w-6 h-6 text-sky-400" />
-              <div>
-                <h2 className="text-lg font-semibold text-white">
-                  {data?.current_plan || "Starter"} Plan
-                </h2>
-                <p className="text-sm text-zinc-400">Free tier</p>
-              </div>
-            </div>
-            <Link
-              href="/signup"
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 transition-colors text-sm font-medium"
-            >
-              Upgrade
-              <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
-
-          {/* Usage bar */}
-          <div className="space-y-2">
-            <div className="flex justify-between text-sm">
-              <span className="text-zinc-400">
-                Build Usage: {data?.used_builds || 0} /{" "}
-                {data?.included_builds || 0}
-              </span>
-              <span
-                className={
-                  usagePercent > 90
-                    ? "text-red-400"
-                    : usagePercent > 60
-                    ? "text-yellow-400"
-                    : "text-green-400"
-                }
-              >
-                {usagePercent}%
-              </span>
-            </div>
-            <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  usagePercent > 90
-                    ? "bg-red-500"
-                    : usagePercent > 60
-                    ? "bg-yellow-500"
-                    : "bg-green-500"
-                }`}
-                style={{ width: `${usagePercent}%` }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Spend metrics */}
-        <div className="grid sm:grid-cols-3 gap-4">
-          <MetricCard
-            title="Monthly Spend"
-            value={`$${data?.monthly_spend?.toFixed(2) || "0.00"}`}
-            icon={DollarSign}
+        {pending && (
+          <PaymentPanel
+            pending={pending}
+            planName={nameOf(pending.plan)}
+            busy={busy}
+            onCancel={() => run(() => cancelSubscription(pending.id))}
           />
-          <MetricCard
-            title="Builds Used"
-            value={`${data?.used_builds || 0} / ${data?.included_builds || 0}`}
-            icon={CheckCircle}
-          />
-          <MetricCard
-            title="Remaining"
-            value={
-              data
-                ? data.included_builds - data.used_builds
-                : 0
-            }
-            icon={FileText}
-            subtitle="builds this month"
-          />
-        </div>
+        )}
 
-        {/* Invoice history */}
-        <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/50 space-y-4">
-          <h2 className="text-lg font-semibold text-white">Invoice History</h2>
-
-          {data?.invoices && data.invoices.length > 0 ? (
-            <div className="space-y-2">
-              {data.invoices.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="flex items-center justify-between p-3 rounded-lg border border-zinc-800 hover:bg-zinc-800/50 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <FileText className="w-4 h-4 text-zinc-500" />
-                    <div>
-                      <p className="text-sm text-white font-medium">
-                        {inv.id}
-                      </p>
-                      <p className="text-xs text-zinc-500">{inv.date}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm text-white font-medium">
-                      ${inv.amount.toFixed(2)}
-                    </span>
-                    <span
-                      className={`text-xs px-2 py-1 rounded-full ${
-                        inv.status === "paid"
-                          ? "bg-green-500/10 text-green-400"
-                          : "bg-yellow-500/10 text-yellow-400"
-                      }`}
+        <section className="space-y-4">
+          <h2 className="text-lg font-semibold text-white">Plans</h2>
+          <div className="grid md:grid-cols-3 gap-6">
+            {plans.map((option) => {
+              const isCurrent = plan?.plan === option.code && !current?.cancel_at_period_end;
+              const canBuy = option.price_monthly > 0 && providers.length > 0 && plan && !isCurrent && !pending;
+              return (
+                <div key={option.code} className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-4">
+                  <h3 className="font-semibold text-white">{option.name}</h3>
+                  <p className="text-2xl font-bold text-white">
+                    {formatPrice(option.price_monthly, option.currency)}
+                    <span className="text-sm font-normal text-zinc-500"> per month</span>
+                  </p>
+                  <PlanFeatures plan={option} />
+                  {isCurrent && <p className="text-sm text-green-400">Your plan</p>}
+                  {canBuy && choosing !== option.code && (
+                    <button
+                      className={primaryButton}
+                      disabled={busy}
+                      onClick={() => {
+                        if (providers.length === 1 && !current && orgId) {
+                          run(() => startCheckout(orgId, option.code, providers[0].id));
+                        } else {
+                          setChoosing(option.code);
+                        }
+                      }}
                     >
-                      {inv.status}
-                    </span>
-                  </div>
+                      Choose {option.name}
+                    </button>
+                  )}
+                  {canBuy && choosing === option.code && orgId && (
+                    <div className="space-y-2">
+                      {current && (
+                        <p className="text-xs text-zinc-400">
+                          Your current subscription ends as soon as this one is paid. Its unused days
+                          are not refunded.
+                        </p>
+                      )}
+                      {providers.map((provider) => (
+                        <button
+                          key={provider.id}
+                          disabled={busy}
+                          onClick={() => run(() => startCheckout(orgId, option.code, provider.id))}
+                          className={`${secondaryButton} w-full`}
+                        >
+                          Pay with {provider.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-zinc-500 text-sm text-center py-8">
-              No invoices yet
+              );
+            })}
+          </div>
+          {(providers.length === 0 || support_email) && (
+            <p className="text-sm text-zinc-400">
+              {support_email ? (
+                <>
+                  Questions about your plan? Write to{" "}
+                  <a href={`mailto:${support_email}`} className="text-sky-400 hover:text-sky-300">
+                    {support_email}
+                  </a>
+                  .
+                </>
+              ) : (
+                billing && "Plans can't be bought online yet."
+              )}
             </p>
           )}
-        </div>
+        </section>
 
-        {/* Upgrade CTA */}
-        <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/50 text-center space-y-4">
-          <h3 className="text-lg font-semibold text-white">
-            Need more builds?
-          </h3>
-          <p className="text-zinc-400 text-sm max-w-md mx-auto">
-            Upgrade to Pro for unlimited builds, all modules, priority support,
-            and team collaboration.
-          </p>
-          <Link
-            href="/signup"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 text-white font-semibold hover:from-sky-400 hover:to-blue-500 transition-all"
-          >
-            Upgrade to Pro
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
+        {payments.length > 0 && (
+          <section className="space-y-4">
+            <h2 className="text-lg font-semibold text-white">Payments</h2>
+            <ul className="divide-y divide-zinc-800 text-sm text-zinc-300">
+              {payments.map((payment, i) => (
+                <li key={i} className="py-3 flex flex-wrap gap-x-6 gap-y-1">
+                  <span className="w-32">{formatDate(payment.paid_at)}</span>
+                  <span className="mr-auto">{nameOf(payment.plan)}</span>
+                  <span className="text-white">{formatPrice(payment.amount, payment.currency)}</span>
+                  {payment.receipt_url && (
+                    <a href={payment.receipt_url} target="_blank" rel="noopener noreferrer" className="text-sky-400 hover:text-sky-300">
+                      Receipt
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </main>
     </div>
   );

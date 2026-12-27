@@ -14,8 +14,8 @@ Routes:
     POST /auth/password/change
     POST /auth/password/forgot
     POST /auth/password/reset
-    GET  /auth/oauth/{provider}
-    GET  /auth/oauth/{provider}/callback
+    POST /auth/oauth/{provider_id}/start
+    POST /auth/oauth/{provider_id}/finish
     GET  /auth/saml/metadata
     POST /auth/saml/acs
     POST /auth/mfa/setup
@@ -27,18 +27,20 @@ Routes:
 
 from __future__ import annotations
 
-import hashlib
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, EmailStr
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+import structlog
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import get_current_user
 from core.database import get_db_session
 from core.models import (
     Organization,
@@ -48,7 +50,10 @@ from core.models import (
     OAuthAccount,
     PasswordHistory,
 )
+from core import mailer
+from platform_config import signin
 from core.auth_core import (
+    hash_token,
     hash_password,
     verify_password,
     create_access_token,
@@ -75,7 +80,8 @@ from core.password_policy import (
     reset_failed_logins,
     PasswordPolicyError,
 )
-from core.oauth import get_auth_url as oauth_get_auth_url, callback as oauth_callback, OAuthError
+from core.config_store import Provider, get_plan, load_providers, setting
+from core.rbac import get_default_org_id, platform_admin_exists
 from core.sessions import (
     create_session as create_session_record,
     list_user_sessions,
@@ -83,7 +89,11 @@ from core.sessions import (
     revoke_all_sessions as revoke_all_sessions_record,
 )
 
+logger = structlog.get_logger("auth")
+
 router = APIRouter(prefix="/auth", tags=["authentication"])
+
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 # ---------------------------------------------------------------------------
 # Request/Response models
@@ -173,6 +183,85 @@ def _get_device_name(request: Request) -> str:
     return "Unknown"
 
 
+async def _start_session(
+    db: AsyncSession, user: User, request: Request, org_id: Optional[str], mfa_verified: bool = False
+) -> dict:
+    """Sign the user in: create the tokens and session, and return the response body."""
+    raw_refresh, record = create_refresh_token(str(user.id))
+    record["device"] = _get_device_name(request)
+    record["ip_address"] = _get_client_ip(request)
+    record["user_agent"] = _get_user_agent(request)
+    db.add(RefreshToken(**record))
+    user.last_login_at = datetime.now(timezone.utc)
+    await create_session_record(
+        db,
+        user_id=str(user.id),
+        device=record["device"],
+        ip_address=record["ip_address"],
+        user_agent=record["user_agent"],
+        token=raw_refresh,
+    )
+    return {
+        "access_token": create_access_token(str(user.id), org_id=org_id, mfa_verified=mfa_verified),
+        "refresh_token": raw_refresh,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "email": user.email,
+            "full_name": user.full_name,
+            "org_id": org_id,
+            "mfa_enabled": user.mfa_enabled,
+        },
+    }
+
+
+async def _end_all_sessions(db: AsyncSession, user_id: str) -> None:
+    from sqlalchemy import update
+
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
+    )
+    await revoke_all_sessions_record(db, user_id)
+
+
+async def _check_signup_allowed(db: AsyncSession) -> None:
+    # Before setup is complete, the future admin still needs an account
+    if not setting("signup_enabled") and await platform_admin_exists(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="New accounts are not being accepted at the moment",
+        )
+
+
+async def _create_workspace(
+    db: AsyncSession, user: User, org_name: Optional[str] = None, org_slug: Optional[str] = None
+) -> str:
+    """Create the organization that will own the user's projects."""
+    # Every user needs an organization: projects and quotas belong to one
+    name = org_name or f"{user.full_name or user.email.split('@')[0]}'s workspace"
+    slug = org_slug or (
+        (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "workspace")
+        + "-" + secrets.token_hex(3)
+    )
+    org = Organization(name=name, slug=slug, plan=get_plan(None).code, owner_id=str(user.id))
+    db.add(org)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That organization slug is already taken",
+        )
+    org_id = str(org.id)
+    db.add(OrgMember(org_id=org_id, user_id=str(user.id), role="owner"))
+    await db.flush()
+    return org_id
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -186,9 +275,11 @@ async def register(
     """
     Register a new user account.
 
-    If ``org_name`` is provided, creates a new organization and adds the
-    user as the owner/admin.
+    Also creates the organization (named ``org_name``, or a personal
+    workspace) that will own the user's projects.
     """
+    await _check_signup_allowed(db)
+
     # Validate password strength
     violations = validate_password_strength(req.password)
     if violations:
@@ -219,27 +310,7 @@ async def register(
     db.add(user)
     await db.flush()
 
-    org_id = None
-
-    # Create organization if requested
-    if req.org_name:
-        org_slug = req.org_slug or req.org_name.lower().replace(" ", "-")
-        org = Organization(
-            name=req.org_name,
-            slug=org_slug,
-            owner_id=str(user.id),
-        )
-        db.add(org)
-        await db.flush()
-        org_id = str(org.id)
-
-        # Add user as org owner
-        member = OrgMember(
-            org_id=str(org.id),
-            user_id=str(user.id),
-            role="admin",
-        )
-        db.add(member)
+    org_id = await _create_workspace(db, user, req.org_name, req.org_slug)
 
     # Record password in history
     await record_password_history(db, str(user.id), user.password_hash)
@@ -269,6 +340,7 @@ async def register(
             "id": str(user.id),
             "email": user.email,
             "full_name": user.full_name,
+            "org_id": org_id,
             "mfa_enabled": user.mfa_enabled,
         },
     }
@@ -297,6 +369,8 @@ async def login(
     )
     user = result.scalar_one_or_none()
     if not user:
+        # Take as long as a real check, so timing doesn't reveal who has an account
+        verify_password(req.password, _DUMMY_HASH)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -311,16 +385,17 @@ async def login(
 
     # Verify password
     if not user.password_hash or not verify_password(req.password, user.password_hash):
-        new_attempts = await record_failed_login(db, str(user.id))
+        await record_failed_login(db, str(user.id))
         await db.commit()
-        remaining = max(0, 5 - new_attempts)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid email or password. {remaining} attempts remaining before lockout.",
+            detail="Invalid email or password",
         )
 
-    # Reset failed logins on success
-    await reset_failed_logins(db, str(user.id))
+    # With MFA the counter is only reset once the code is right; otherwise someone
+    # who knows the password could reset it between batches of guesses
+    if not user.mfa_enabled:
+        await reset_failed_logins(db, str(user.id))
 
     # Update last login
     user.last_login_at = datetime.now(timezone.utc)
@@ -331,11 +406,7 @@ async def login(
         password_expiring = True
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, str(user.id))
 
     # If MFA is enabled, issue a pending token and wait for MFA verification
     if user.mfa_enabled:
@@ -385,6 +456,18 @@ async def login(
 # MFA Login
 # ---------------------------------------------------------------------------
 
+async def _use_recovery_code(db: AsyncSession, user_id: str, code: str) -> bool:
+    """Spend a one-time recovery code. Returns False if it isn't valid."""
+    result = await db.execute(
+        text(
+            "UPDATE mfa_recovery_codes SET used = TRUE "
+            "WHERE user_id = :uid AND code_hash = :hash AND used = FALSE RETURNING id"
+        ),
+        {"uid": uuid.UUID(user_id), "hash": hash_recovery_code(code.upper())},
+    )
+    return result.first() is not None
+
+
 @router.post("/login/mfa")
 async def login_mfa(
     req: MFAVerifyRequest,
@@ -398,7 +481,7 @@ async def login_mfa(
     """
     # Decode pending token
     try:
-        payload = verify_token(req.pending_token)
+        payload = verify_token(req.pending_token, expected_type="pending")
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -425,19 +508,24 @@ async def login_mfa(
             detail="MFA not enabled for this account",
         )
 
-    # Verify TOTP
-    if not verify_totp(user.mfa_secret, req.totp_code):
+    if await check_account_locked(db, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Account is temporarily locked due to too many failed login attempts",
+        )
+
+    code = req.totp_code.replace(" ", "")
+    if not verify_totp(user.mfa_secret, code) and not await _use_recovery_code(db, user_id, code):
+        await record_failed_login(db, user_id)
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid MFA code",
         )
+    await reset_failed_logins(db, user_id)
 
     # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": user_id},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
+    org_id = await get_default_org_id(db, user_id)
 
     # Issue full tokens with MFA verified flag
     access_token = create_access_token(user_id, org_id=org_id, mfa_verified=True)
@@ -477,6 +565,48 @@ async def login_mfa(
 
 
 # ---------------------------------------------------------------------------
+# Current user
+# ---------------------------------------------------------------------------
+
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=200)
+
+
+@router.patch("/me")
+async def update_me(
+    req: ProfileUpdate,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Change the signed-in user's name."""
+    record = await db.get(User, uuid.UUID(user["user_id"]))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    record.full_name = req.full_name.strip()
+    await db.commit()
+    return {"full_name": record.full_name}
+
+
+@router.get("/me")
+async def me(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Return the signed-in user's profile and default organization."""
+    record = await db.get(User, uuid.UUID(user["user_id"]))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    return {
+        "id": str(record.id),
+        "email": record.email,
+        "full_name": record.full_name,
+        "org_id": await get_default_org_id(db, str(record.id)),
+        "mfa_enabled": record.mfa_enabled,
+        "is_platform_admin": record.role == "platform_admin",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Token refresh
 # ---------------------------------------------------------------------------
 
@@ -492,10 +622,10 @@ async def refresh(
     Implements refresh token rotation: the old refresh token is invalidated
     and a new one is issued.
     """
-    from core.auth_core import _hash_token
+    from core.auth_core import hash_token
 
     # Look up refresh token by hash
-    token_hash = _hash_token(req.refresh_token)
+    token_hash = hash_token(req.refresh_token)
     result = await db.execute(
         select(RefreshToken).where(text("token_hash = :th")),
         {"th": token_hash},
@@ -530,6 +660,7 @@ async def refresh(
     new_access, new_refresh_record, new_raw_refresh = rotate_refresh_token(
         req.refresh_token,
         old_record=old_record_dict,
+        org_id=await get_default_org_id(db, str(token_record.user_id)),
     )
 
     new_refresh_record["device"] = req.device or _get_device_name(request)
@@ -556,7 +687,7 @@ async def refresh(
 # Logout
 # ---------------------------------------------------------------------------
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(get_current_user)])
 async def logout(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -578,16 +709,16 @@ async def logout(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     await db.commit()
     return {"message": "Successfully logged out"}
 
 
-@router.post("/logout-all")
+@router.post("/logout-all", dependencies=[Depends(get_current_user)])
 async def logout_all(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -608,9 +739,9 @@ async def logout_all(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     # Revoke all sessions
@@ -628,7 +759,7 @@ async def logout_all(
 # Password change
 # ---------------------------------------------------------------------------
 
-@router.post("/password/change")
+@router.post("/password/change", dependencies=[Depends(get_current_user)])
 async def change_password(
     req: PasswordChangeRequest,
     request: Request,
@@ -689,9 +820,9 @@ async def change_password(
     from sqlalchemy import update
     await db.execute(
         update(RefreshToken)
-        .where(text("user_id = :uid AND revoked = false AND expires_at > NOW()"))
-        .values(revoked=True, revoked_at=datetime.now(timezone.utc)),
-        {"uid": user_id},
+        .where(RefreshToken.user_id == uuid.UUID(user_id), RefreshToken.revoked.is_(False))
+        .values(revoked=True, revoked_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
     )
 
     await db.commit()
@@ -703,56 +834,57 @@ async def change_password(
 # Password forgot / reset
 # ---------------------------------------------------------------------------
 
+RESET_LINK_LIFETIME = timedelta(hours=1)
+RESET_EMAIL_INTERVAL = timedelta(minutes=2)
+
+
 @router.post("/password/forgot")
 async def forgot_password(
     req: PasswordForgotRequest,
+    background: BackgroundTasks,
     db: AsyncSession = Depends(get_db_session),
 ):
     """
-    Initiate a password reset.
+    Email a single-use password reset link.
 
-    Generates a reset token and would send it via email.  In production,
-    integrate with an email service (SendGrid, SES, etc.).
+    Answers the same way whether or not the account exists.
     """
-    result = await db.execute(
-        select(User).where(text("email = :email")),
-        {"email": req.email.lower()},
+    if not await mailer.is_configured(db):
+        logger.error("password_reset_unavailable", reason="no email provider or website address is set up")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password reset is not available right now. Please contact support.",
+        )
+
+    now = datetime.now(timezone.utc)
+    token = secrets.token_urlsafe(48)
+    created = await db.execute(
+        text(
+            "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) "
+            "SELECT u.id, :hash, :expires FROM users u "
+            "WHERE u.email = :email AND u.status = 'active' AND NOT EXISTS ("
+            "  SELECT 1 FROM password_reset_tokens t WHERE t.user_id = u.id AND t.created_at > :recent"
+            ") RETURNING user_id"
+        ),
+        {
+            "hash": hash_token(token),
+            "expires": now + RESET_LINK_LIFETIME,
+            "email": req.email.lower(),
+            "recent": now - RESET_EMAIL_INTERVAL,
+        },
     )
-    user = result.scalar_one_or_none()
-
-    # Always return success to prevent email enumeration
-    if user:
-        # Generate reset token
-        reset_token = secrets.token_urlsafe(48)
-        reset_hash = hashlib.sha256(reset_token.encode()).hexdigest()
-
-        # Store reset token in a temp table or Redis
-        # For simplicity, we store in a session-scoped token
-        # In production, use a dedicated password_resets table
-        try:
-            from core.auth_core import _hash_token
-            reset_hash_db = _hash_token(reset_token)
-        except Exception:
-            reset_hash_db = secrets.token_urlsafe(32)
-
-        # Store in database (you'd want a dedicated table in production)
-        try:
-            from sqlalchemy import insert
-            await db.execute(text("""
-                INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
-                VALUES (:uid, :th, :exp)
-            """), {
-                "uid": str(user.id),
-                "th": reset_hash_db,
-                "exp": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-            })
-        except Exception:
-            # Table may not exist yet — log for production setup
-            pass
-
-        # TODO: Send email with reset_token to user.email
-        # await send_password_reset_email(user.email, reset_token)
-
+    if created.first() is not None:
+        # In the background, so response time doesn't reveal that the account exists.
+        # The token follows '#' to keep it out of server logs and Referer headers.
+        background.add_task(
+            mailer.send,
+            req.email.lower(),
+            f"Reset your {setting('site_name')} password",
+            "Someone asked to reset the password for this account.\n\n"
+            f"To choose a new password, open this link within an hour:\n"
+            f"{setting('public_url')}/reset-password#{token}\n\n"
+            "If it wasn't you, ignore this email; your password stays the same.\n",
+        )
     await db.commit()
 
     return {
@@ -766,9 +898,10 @@ async def reset_password(
     db: AsyncSession = Depends(get_db_session),
 ):
     """
-    Reset password using a valid reset token.
+    Set a new password using the token from a reset email.
+
+    Ends every session of the account. MFA, if enabled, stays enabled.
     """
-    # Validate new password strength
     violations = validate_password_strength(req.new_password)
     if violations:
         raise HTTPException(
@@ -776,136 +909,172 @@ async def reset_password(
             detail={"message": "Password does not meet policy", "violations": violations},
         )
 
-    # In production, verify the reset token against a password_resets table
-    # For now, return a placeholder
-    # TODO: Implement token verification with dedicated password_resets table
+    # Marking the token used and checking it are one step, so it works only once
+    user_id = (
+        await db.execute(
+            text(
+                "UPDATE password_reset_tokens SET used = TRUE "
+                "WHERE token_hash = :hash AND used = FALSE AND expires_at > NOW() RETURNING user_id"
+            ),
+            {"hash": hash_token(req.token)},
+        )
+    ).scalar()
+    user = await db.get(User, user_id) if user_id else None
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This reset link is invalid or has expired. Please request a new one.",
+        )
+    if not await check_password_history(db, str(user.id), req.new_password):
+        # Rolls back, so the same link can be tried again with another password
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cannot reuse a recent password",
+        )
 
-    return {"message": "Password reset completed. Please log in with your new password."}
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(req.new_password)
+    user.password_changed_at = now
+    user.email_verified_at = user.email_verified_at or now
+    await db.flush()
+    await record_password_history(db, str(user.id), user.password_hash)
+    await reset_failed_logins(db, str(user.id))
+    await db.execute(
+        text("UPDATE password_reset_tokens SET used = TRUE WHERE user_id = :uid"), {"uid": user.id}
+    )
+    await _end_all_sessions(db, str(user.id))
+    await db.commit()
+
+    return {"message": "Password changed. Please log in with your new password."}
 
 
 # ---------------------------------------------------------------------------
 # OAuth
 # ---------------------------------------------------------------------------
 
-@router.get("/oauth/{provider}")
-async def oauth_initiate(provider: str):
-    """
-    Initiate an OAuth2 flow with the specified provider.
+class SignInStart(BaseModel):
+    redirect_uri: str
+    state: str
+    verifier: str
 
-    Redirects the user to the provider's authorization page.
+
+class SignInFinish(BaseModel):
+    code: str
+    redirect_uri: str
+    verifier: str
+
+
+async def _signin_provider(db: AsyncSession, provider_id: str) -> Provider:
+    for provider in await load_providers(db, "signin"):
+        if provider.id == provider_id:
+            return provider
+    raise HTTPException(status_code=404, detail="This sign-in option is no longer available")
+
+
+@router.post("/oauth/{provider_id}/start")
+async def oauth_start(provider_id: str, req: SignInStart, db: AsyncSession = Depends(get_db_session)):
     """
+    Get the address to send the visitor to.
+
+    The website keeps ``state`` and ``verifier`` in the visitor's browser and
+    checks ``state`` when they come back, so nobody can be signed in to someone
+    else's account through a prepared link.
+    """
+    provider = await _signin_provider(db, provider_id)
     try:
-        auth_url = oauth_get_auth_url(provider, state=secrets.token_urlsafe(16))
-        return RedirectResponse(url=auth_url)
-    except OAuthError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+        url = await signin.authorize_url(
+            provider.type, provider.config, req.redirect_uri, req.state, req.verifier
         )
+    except signin.SignInError as exc:
+        logger.error("oauth_failed", provider=provider.name, error=str(exc))
+        raise HTTPException(status_code=502, detail=f"{provider.name} is not available right now") from exc
+    return {"url": url}
 
 
-@router.get("/oauth/{provider}/callback")
-async def oauth_callback_route(
-    provider: str,
-    code: str,
-    request: Request,
-    db: AsyncSession = Depends(get_db_session),
+@router.post("/oauth/{provider_id}/finish")
+async def oauth_finish(
+    provider_id: str, req: SignInFinish, request: Request, db: AsyncSession = Depends(get_db_session)
 ):
-    """
-    Handle OAuth2 callback from provider.
-
-    Exchanges the authorization code for tokens, creates or links the user
-    account, and issues JWT tokens.
-    """
+    """Complete a sign-in with the code the provider sent back."""
+    provider = await _signin_provider(db, provider_id)
     try:
-        user_info = await oauth_callback(provider, code)
-    except OAuthError as exc:
+        identity = await signin.fetch_identity(
+            provider.type, provider.config, provider.secrets, req.code, req.redirect_uri, req.verifier
+        )
+    except signin.SignInError as exc:
+        logger.error("oauth_failed", provider=provider.name, error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"OAuth error: {exc}",
-        )
+            detail=f"Sign-in with {provider.name} failed. Please try again.",
+        ) from exc
 
-    email = user_info.get("email")
+    # The provider's user id identifies a returning user; emails can change hands
+    account = (
+        await db.execute(
+            select(OAuthAccount).where(
+                OAuthAccount.provider == provider.id,
+                OAuthAccount.provider_user_id == identity["id"],
+            )
+        )
+    ).scalar_one_or_none()
+
+    if account:
+        user = await db.get(User, account.user_id)
+    else:
+        user = await _link_oauth_account(db, provider.id, identity)
+
+    if user.mfa_enabled:
+        pending_token = create_pending_token(str(user.id))
+        await db.commit()
+        return {
+            "mfa_required": True,
+            "pending_token": pending_token,
+            "message": "MFA verification required",
+        }
+
+    body = await _start_session(db, user, request, await get_default_org_id(db, str(user.id)))
+    await db.commit()
+    return body
+
+
+async def _link_oauth_account(db: AsyncSession, provider: str, identity: dict) -> User:
+    """Attach a first-time provider login to the user with its verified email."""
+    email = (identity.get("email") or "").lower()
     if not email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAuth provider did not return an email address",
+            detail="Your account with this provider has no verified email address",
         )
 
-    # Look up existing user by email
-    result = await db.execute(
-        select(User).where(text("email = :email")),
-        {"email": email.lower()},
-    )
-    user = result.scalar_one_or_none()
-
-    if not user:
-        # Auto-create user account
+    now = datetime.now(timezone.utc)
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user is None:
+        await _check_signup_allowed(db)
         user = User(
-            email=email.lower(),
-            full_name=user_info.get("name"),
-            password_changed_at=datetime.now(timezone.utc),
+            email=email, full_name=identity.get("name"), password_changed_at=now, email_verified_at=now
         )
         db.add(user)
         await db.flush()
+        await _create_workspace(db, user)
+    elif user.email_verified_at is None:
+        # Whoever registered this address never proved it was theirs. Lock them out,
+        # or they would share the account with its real owner.
+        user.password_hash = None
+        user.mfa_enabled = False
+        user.mfa_secret = None
+        user.email_verified_at = now
+        await _end_all_sessions(db, str(user.id))
 
-    # Check/create OAuth account link
-    oauth_result = await db.execute(
-        select(OAuthAccount).where(
-            text("provider = :p AND provider_user_id = :pid")
-        ),
-        {"p": provider, "pid": user_info["provider_user_id"]},
-    )
-    oauth_account = oauth_result.scalar_one_or_none()
-
-    if not oauth_account:
-        oauth_account = OAuthAccount(
+    db.add(
+        OAuthAccount(
             user_id=str(user.id),
             provider=provider,
-            provider_user_id=user_info["provider_user_id"],
+            provider_user_id=identity["id"],
             provider_email=email,
-            access_token=user_info.get("access_token"),
-            refresh_token=user_info.get("refresh_token"),
         )
-        db.add(oauth_account)
-
-    # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
     )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
-
-    # Issue tokens
-    access_token = create_access_token(str(user.id), org_id=org_id)
-    raw_refresh, refresh_record = create_refresh_token(str(user.id))
-    db.add(RefreshToken(**refresh_record))
-
-    user.last_login_at = datetime.now(timezone.utc)
-
-    await create_session_record(
-        db,
-        user_id=str(user.id),
-        device=_get_device_name(request),
-        ip_address=_get_client_ip(request),
-        user_agent=_get_user_agent(request),
-        token=raw_refresh,
-    )
-
-    await db.commit()
-
-    return {
-        "access_token": access_token,
-        "refresh_token": raw_refresh,
-        "token_type": "bearer",
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "full_name": user.full_name,
-            "org_id": org_id,
-            "mfa_enabled": user.mfa_enabled,
-        },
-    }
+    return user
 
 
 # ---------------------------------------------------------------------------
@@ -931,109 +1100,25 @@ async def saml_metadata(org_slug: Optional[str] = None):
 
 
 @router.post("/saml/acs")
-async def saml_acs(
-    request: Request,
-    db: AsyncSession = Depends(get_db_session),
-):
+async def saml_acs():
     """
-    SAML Assertion Consumer Service (ACS).
+    SAML Assertion Consumer Service (ACS). Not available yet.
 
-    Receives a SAML assertion from the IdP, validates it, and issues
-    JWT tokens for the authenticated user.
+    Before enabling it, the identity provider's certificate must come from the
+    organization's own stored settings (never from the request), and an assertion
+    may only sign in members of that organization.
     """
-    from core.saml import saml_assertion, SAMLError
-
-    # Parse the SAML response from the POST body
-    form_data = await request.form()
-    saml_response = form_data.get("SAMLResponse")
-
-    if not saml_response:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing SAMLResponse in request",
-        )
-
-    # In production, look up org SAML config from DB
-    # For now, use env vars
-    idp_cert = request.headers.get("X-SAML-IdP-Cert", "")
-    entity_id = request.headers.get("X-SAML-Entity-ID", "")
-
-    if not idp_cert or not entity_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing IdP certificate or entity ID",
-        )
-
-    try:
-        assertion = saml_assertion(
-            consumer_url=str(request.url),
-            assertion_xml=saml_response,
-            idp_cert=idp_cert,
-            expected_entity_id=entity_id,
-        )
-    except SAMLError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"SAML validation failed: {exc}",
-        )
-
-    email = assertion.get("email")
-    if not email:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="SAML assertion did not contain an email",
-        )
-
-    # Look up or create user
-    result = await db.execute(
-        select(User).where(text("email = :email")),
-        {"email": email.lower()},
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail="SAML sign-in is not available",
     )
-    user = result.scalar_one_or_none()
-
-    if not user:
-        user = User(
-            email=email.lower(),
-            full_name=assertion.get("name"),
-            password_changed_at=datetime.now(timezone.utc),
-        )
-        db.add(user)
-        await db.flush()
-
-    # Get org context
-    org_result = await db.execute(
-        select(OrgMember.org_id).where(text("user_id = :uid")).limit(1),
-        {"uid": str(user.id)},
-    )
-    org_id = str(org_result.scalar()) if org_result.scalar() else None
-
-    # Issue tokens
-    access_token = create_access_token(str(user.id), org_id=org_id)
-    raw_refresh, refresh_record = create_refresh_token(str(user.id))
-    db.add(RefreshToken(**refresh_record))
-
-    user.last_login_at = datetime.now(timezone.utc)
-
-    await db.commit()
-
-    return {
-        "access_token": access_token,
-        "refresh_token": raw_refresh,
-        "token_type": "bearer",
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "full_name": user.full_name,
-            "org_id": org_id,
-        },
-    }
 
 
 # ---------------------------------------------------------------------------
 # MFA setup / enable / disable
 # ---------------------------------------------------------------------------
 
-@router.post("/mfa/setup")
+@router.post("/mfa/setup", dependencies=[Depends(get_current_user)])
 async def mfa_setup(
     req: MFASetupRequest,
     request: Request,
@@ -1076,18 +1161,14 @@ async def mfa_setup(
     secret = generate_mfa_secret()
     qr_url = get_qr_code_url(user.email, secret)
 
-    # Generate recovery codes
-    recovery_codes = generate_recovery_codes()
-
     return {
         "secret": secret,
         "qr_code_url": qr_url,
-        "recovery_codes": recovery_codes,
-        "message": "Verify the code below to enable MFA",
+        "message": "Verify a code to enable MFA. You will then get recovery codes.",
     }
 
 
-@router.post("/mfa/enable")
+@router.post("/mfa/enable", dependencies=[Depends(get_current_user)])
 async def mfa_enable(
     req: MFAEnableRequest,
     request: Request,
@@ -1142,7 +1223,7 @@ async def mfa_enable(
     }
 
 
-@router.post("/mfa/disable")
+@router.post("/mfa/disable", dependencies=[Depends(get_current_user)])
 async def mfa_disable(
     req: MFADisableRequest,
     request: Request,
@@ -1189,9 +1270,9 @@ async def mfa_disable(
 
     # Clear recovery codes
     from sqlalchemy import delete
+    from core.models import MFARecoveryCode
     await db.execute(
-        delete(MFARecoveryCode).where(text("user_id = :uid")),
-        {"uid": user_id},
+        delete(MFARecoveryCode).where(MFARecoveryCode.user_id == uuid.UUID(user_id))
     )
 
     await db.commit()
@@ -1203,7 +1284,7 @@ async def mfa_disable(
 # Session management
 # ---------------------------------------------------------------------------
 
-@router.get("/sessions")
+@router.get("/sessions", dependencies=[Depends(get_current_user)])
 async def list_sessions(
     request: Request,
     db: AsyncSession = Depends(get_db_session),
@@ -1222,7 +1303,7 @@ async def list_sessions(
     return {"sessions": sessions}
 
 
-@router.delete("/sessions/{session_id}")
+@router.delete("/sessions/{session_id}", dependencies=[Depends(get_current_user)])
 async def revoke_session(
     session_id: str,
     request: Request,

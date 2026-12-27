@@ -29,6 +29,8 @@ from sqlalchemy.orm import (
     relationship,
 )
 
+from core.encryption import EncryptedType
+
 
 class Base(DeclarativeBase):
     """Base class for all ORM models."""
@@ -65,9 +67,11 @@ class User(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(Text, nullable=False, default="founder")
     status: Mapped[str] = mapped_column(Text, nullable=False, default="active")
 
+    email_verified_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # MFA fields
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    mfa_secret: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mfa_secret: Mapped[Optional[str]] = mapped_column(EncryptedType, nullable=True)
 
     # Account lockout
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -227,7 +231,7 @@ class Task(Base):
     project: Mapped["Project"] = relationship(back_populates="tasks")
     module: Mapped[Optional["ProjectModule"]] = relationship(back_populates="tasks")
     subtasks: Mapped[List["Task"]] = relationship(back_populates="parent_task")
-    parent_task: Mapped[Optional["Task"]] = relationship(back_populates="subtasks")
+    parent_task: Mapped[Optional["Task"]] = relationship(back_populates="subtasks", remote_side="Task.id")
     agent_runs: Mapped[List["AgentRun"]] = relationship(back_populates="task")
     artifacts: Mapped[List["Artifact"]] = relationship(back_populates="task")
 

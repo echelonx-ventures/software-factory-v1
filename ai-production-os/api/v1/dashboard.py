@@ -18,15 +18,16 @@ from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
-from core.billing import get_monthly_usage, TIER_QUOTAS, TIER_COSTS
-from core.rbac import verify_org_access
+from core.billing import get_monthly_usage
+from core.config_store import get_plan
+from core.rbac import get_default_org_id, verify_org_access, require_platform_admin
 
 logger = structlog.get_logger("dashboard_api_v1")
 
@@ -130,7 +131,7 @@ class SystemMetrics(BaseModel):
 async def dashboard_overview_v1(
     session: AsyncSession = Depends(get_db_session),
     user: dict = Depends(get_current_user),
-    org_id: str = Query(..., description="Organization ID"),
+    org_id: Optional[str] = Query(None, description="Defaults to the caller's own organization"),
 ) -> OverviewResponse:
     """
     Get org overview: builds this month, cost, success rate.
@@ -139,18 +140,22 @@ async def dashboard_overview_v1(
     token usage, API calls, total cost, and project statistics.
     """
     user_id = user["user_id"]
+    if org_id is None:
+        org_id = await get_default_org_id(session, user_id)
+        if org_id is None:
+            raise HTTPException(status_code=403, detail="You do not belong to an organization")
     await verify_org_access(session, user_id, org_id, minimum_role="viewer")
 
     usage = await get_monthly_usage(session, org_id)
 
-    plan = usage.get("plan", "starter")
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = usage["plan"]
+    subscription = get_plan(plan).price_monthly
     total_cost = subscription + usage.get("cost_usd", 0.0)
 
     projects_result = await session.execute(
         text(
-            "SELECT COUNT(*), COUNT(CASE WHEN status NOT IN ('deleted', 'failed') THEN 1 END) "
-            "FROM projects WHERE org_id = :oid"
+            "SELECT COUNT(*), COUNT(CASE WHEN status IN ('queued', 'building') THEN 1 END) "
+            "FROM projects WHERE org_id = :oid AND status <> 'deleted'"
         ),
         {"oid": UUID(org_id)},
     )
@@ -160,10 +165,9 @@ async def dashboard_overview_v1(
 
     runs_result = await session.execute(
         text(
-            "SELECT COUNT(*), COUNT(CASE WHEN status = 'done' THEN 1 END) "
-            "FROM agent_runs ar "
-            "JOIN projects p ON p.id = ar.project_id "
-            "WHERE p.org_id = :oid"
+            "SELECT COUNT(CASE WHEN status IN ('done', 'failed') THEN 1 END), "
+            "COUNT(CASE WHEN status = 'done' THEN 1 END) "
+            "FROM projects WHERE org_id = :oid"
         ),
         {"oid": UUID(org_id)},
     )
@@ -255,8 +259,8 @@ async def dashboard_cost_v1(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
-    subscription = TIER_COSTS.get(plan, 0.0)
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
+    subscription = get_plan(plan).price_monthly
 
     by_project_result = await session.execute(
         text(
@@ -329,9 +333,9 @@ async def dashboard_quota_v1(
         {"oid": UUID(org_id)},
     )
     plan_row = plan_result.fetchone()
-    plan = plan_row[0].lower() if plan_row else "starter"
+    plan = plan_row[0].lower() if plan_row else get_plan(None).code
 
-    tier = TIER_QUOTAS.get(plan, TIER_QUOTAS["starter"])
+    tier = get_plan(plan).quotas
 
     billing_module = __import__("core.billing", fromlist=["check_quota"])
 
@@ -366,7 +370,7 @@ async def dashboard_quota_v1(
 @router.get("/metrics", response_model=SystemMetrics)
 async def dashboard_metrics_v1(
     session: AsyncSession = Depends(get_db_session),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_platform_admin),
 ) -> SystemMetrics:
     """
     Get system-level metrics.
@@ -374,7 +378,6 @@ async def dashboard_metrics_v1(
     Returns queue depth, worker count, error rates, and aggregate
     build statistics across the system.
     """
-    user_id = user["user_id"]
 
     queue_depth = 0
     worker_count = 0

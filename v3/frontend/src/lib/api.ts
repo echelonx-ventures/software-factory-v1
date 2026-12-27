@@ -1,102 +1,313 @@
-import axios from "axios";
+export interface User {
+  id: string;
+  email: string;
+  full_name: string | null;
+  org_id: string;
+  is_platform_admin: boolean;
+}
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export type ProjectStatus = "draft" | "queued" | "building" | "done" | "failed";
 
-const client = axios.create({
-  baseURL: API_URL,
-  timeout: 30000,
-  headers: {
-    "Content-Type": "application/json",
-  },
-});
+export interface Project {
+  id: string;
+  name: string;
+  prompt: string;
+  status: ProjectStatus;
+  created_at: string;
+}
 
-// Inject auth token from cookie-based auth
-client.interceptors.request.use((config) => {
-  if (typeof window !== "undefined") {
-    const token = localStorage.getItem("sf_token");
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+export interface BuildModule {
+  module: string;
+  status: "queued" | "building" | "done" | "failed";
+  duration_ms: number | null;
+}
+
+export interface QACheck {
+  name: string;
+  file: string;
+  passed: boolean;
+  errors: string[];
+}
+
+export interface Build {
+  status: ProjectStatus;
+  error: string | null;
+  progress_percent: number;
+  modules: BuildModule[];
+  qa: { passed: boolean; summary: string; checks: QACheck[] } | null;
+}
+
+export interface Artifact {
+  id: string;
+  path: string;
+  size: number;
+}
+
+export interface Overview {
+  builds_this_month: number;
+  success_rate: number;
+  active_projects: number;
+  total_projects: number;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Individual problems, e.g. password rules that weren't met. */
+    readonly violations: string[] = []
+  ) {
+    super(message);
   }
-  return config;
-});
+}
 
-// Handle 401 responses
-client.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401 && typeof window !== "undefined") {
-      localStorage.removeItem("sf_token");
-      window.location.href = "/login";
-    }
-    return Promise.reject(error);
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new ApiError("Could not connect. Check your internet connection.", 0);
   }
-);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(
+      body?.error?.message || "Something went wrong. Please try again.",
+      res.status,
+      body?.error?.details?.violations
+    );
+  }
+  return body.data as T;
+}
+
+/** Calls the API through /api/backend, which attaches the session. */
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  try {
+    return await request<T>(`/api/backend${path}`, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      window.location.assign("/login");
+    }
+    throw error;
+  }
+}
+
+/** Message to show for anything thrown by this module. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong. Please try again.";
+}
 
 // -- Auth --
 
-export async function login(email: string, password: string) {
-  const res = await client.post("/auth/login", { email, password });
-  if (typeof window !== "undefined") {
-    localStorage.setItem("sf_token", res.data.access_token);
-  }
-  return res.data;
+type AuthResult = { user: User } | { mfa_required: true; pending_token: string };
+
+function auth<T>(action: string, data: object = {}): Promise<T> {
+  return request<T>("/api/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...data }),
+  });
 }
 
-export async function signup(
-  email: string,
-  password: string,
-  name: string
-) {
-  const res = await client.post("/auth/signup", { email, password, name });
-  if (typeof window !== "undefined") {
-    localStorage.setItem("sf_token", res.data.access_token);
-  }
-  return res.data;
-}
+export const login = (email: string, password: string) =>
+  auth<AuthResult>("login", { email, password });
+
+export const verifyMfa = (pending_token: string, totp_code: string) =>
+  auth<{ user: User }>("mfa", { pending_token, totp_code });
+
+export const signup = (email: string, password: string, full_name: string) =>
+  auth<{ user: User }>("signup", { email, password, full_name });
+
+export const requestPasswordReset = (email: string) =>
+  auth<{ message: string }>("forgot", { email });
+
+export const resetPassword = (token: string, new_password: string) =>
+  auth<{ message: string }>("reset", { token, new_password });
+
+export const logout = () => auth<void>("logout");
+
+export const getMe = () => api<User>("/auth/me");
+
+export const updateMe = (full_name: string) => api<void>("/auth/me", "PATCH", { full_name });
 
 // -- Projects --
 
-export async function listProjects() {
-  const res = await client.get("/projects");
-  return res.data;
-}
+export const listProjects = () => api<Project[]>("/projects?limit=200");
 
-export async function createProject(name: string, prompt: string) {
-  const res = await client.post("/projects", { name, prompt });
-  return res.data;
-}
+export const createProject = (name: string, prompt: string) =>
+  api<Project>("/projects", "POST", { name, prompt });
 
-export async function getProject(id: string) {
-  const res = await client.get(`/projects/${id}`);
-  return res.data;
-}
+export const getProject = (id: string) => api<Project>(`/projects/${id}`);
 
-export async function buildProject(id: string) {
-  const res = await client.post(`/projects/${id}/build`);
-  return res.data;
-}
+export const deleteProject = (id: string) => api<void>(`/projects/${id}`, "DELETE");
 
-export async function getProjectStatus(id: string) {
-  const res = await client.get(`/projects/${id}/status`);
-  return res.data;
-}
+export const buildProject = (id: string) => api<void>(`/projects/${id}/build`, "POST");
 
-export async function downloadProject(id: string) {
-  const token = typeof window !== "undefined" ? localStorage.getItem("sf_token") : null;
-  return `${API_URL}/projects/${id}/download}${token ? `?token=${token}` : ""}`;
-}
+export const getBuild = (id: string) => api<Build>(`/projects/${id}/status`);
 
-export async function getQaReport(id: string) {
-  const res = await client.get(`/projects/${id}/qa`);
-  return res.data;
-}
+export const listArtifacts = (id: string) => api<Artifact[]>(`/projects/${id}/artifacts`);
+
+export const downloadUrl = (id: string) => `/api/backend/projects/${id}/download`;
 
 // -- Dashboard --
 
-export async function getDashboard() {
-  const res = await client.get("/dashboard/overview");
-  return res.data;
+export const getDashboard = () => api<Overview>("/dashboard/overview");
+
+// -- Billing --
+
+export interface Usage {
+  builds: number;
+  tokens: number;
 }
 
-export { client };
+export interface CurrentPlan {
+  plan: string;
+  monthly_cost: number;
+  quota: { builds: number | null; tokens_k: number | null };
+}
+
+export const getUsage = (orgId: string) => api<Usage>(`/billing/usage?org_id=${orgId}`);
+
+export const getCurrentPlan = (orgId: string) => api<CurrentPlan>(`/billing/plan?org_id=${orgId}`);
+
+export interface Subscription {
+  id: string;
+  plan: string;
+  amount: number;
+  currency: string;
+  status: "pending" | "active" | "past_due" | "ended";
+  provider: string;
+  checkout_url: string | null;
+  period_end: string | null;
+  cancel_at_period_end: boolean;
+  /** Only for payments an administrator confirms. */
+  instructions: string | null;
+  reference: string | null;
+}
+
+export interface Billing {
+  current: Subscription | null;
+  pending: Subscription | null;
+  providers: { id: string; name: string }[];
+  payments: { amount: number; currency: string; paid_at: string; receipt_url: string | null; plan: string }[];
+}
+
+export const getBilling = (orgId: string) => api<Billing>(`/billing/subscription?org_id=${orgId}`);
+export const startCheckout = (org_id: string, plan: string, provider_id: string) =>
+  api<Billing>("/billing/checkout", "POST", { org_id, plan, provider_id });
+export const refreshSubscription = (id: string) =>
+  api<Billing>(`/billing/subscriptions/${id}/refresh`, "POST");
+export const cancelSubscription = (id: string) =>
+  api<Billing>(`/billing/subscriptions/${id}/cancel`, "POST");
+
+// -- Admin --
+
+export type FieldValue = string | number | boolean | null;
+export type FieldValues = Record<string, FieldValue>;
+
+export interface FieldSpec {
+  key: string;
+  label: string;
+  kind: "text" | "longtext" | "url" | "email" | "secret" | "integer" | "number" | "boolean" | "select" | "model";
+  required: boolean;
+  default: FieldValue;
+  help: string;
+  choices?: { value: string; label: string }[];
+}
+
+export interface ProviderType {
+  label: string;
+  help: string;
+  presets: { label: string; values: FieldValues }[];
+  fields: FieldSpec[];
+}
+
+export interface Catalog {
+  provider_kinds: Record<string, { label: string; help: string; types: Record<string, ProviderType> }>;
+  setting_groups: { label: string; fields: FieldSpec[] }[];
+  sign_in_callback: string | null;
+  payment_webhook: string | null;
+}
+
+export interface Provider {
+  id: string;
+  kind: string;
+  type: string;
+  name: string;
+  enabled: boolean;
+  values: FieldValues;
+  saved_secrets: string[];
+  tested_at: string | null;
+  test_error: string | null;
+}
+
+export interface Plan {
+  code: string;
+  name: string;
+  price_monthly: number;
+  currency: string;
+  builds: number | null;
+  tokens_k: number | null;
+  api_requests: number | null;
+  features: string[];
+  is_public: boolean;
+  is_default: boolean;
+}
+
+export interface AdminOrganization {
+  id: string;
+  name: string;
+  plan: string;
+  owner_email: string | null;
+  builds_this_month: number;
+}
+
+type ProviderForm = { name: string; values: FieldValues; enabled: boolean };
+
+export const completeSetup = (code: string) =>
+  api<void>("/admin/setup", "POST", { code, public_url: window.location.origin });
+
+export const getCatalog = () => api<Catalog>("/admin/catalog");
+export const listProviders = () => api<Provider[]>("/admin/providers");
+export const addProvider = (kind: string, type: string, form: ProviderForm) =>
+  api<{ id: string }>("/admin/providers", "POST", { kind, type, ...form });
+export const updateProvider = (id: string, form: ProviderForm) =>
+  api<{ id: string }>(`/admin/providers/${id}`, "PUT", form);
+export const deleteProvider = (id: string) => api<void>(`/admin/providers/${id}`, "DELETE");
+export const orderProviders = (ids: string[]) => api<void>("/admin/providers/order", "PUT", { ids });
+export const testProvider = (id: string) =>
+  api<{ ok: boolean; message: string }>(`/admin/providers/${id}/test`, "POST");
+export const listModels = (type: string, values: FieldValues, provider_id?: string) =>
+  api<{ models: string[] }>("/admin/providers/models", "POST", { type, values, provider_id });
+
+export const getSettings = () => api<FieldValues>("/admin/settings");
+export const saveSettings = (values: FieldValues) => api<FieldValues>("/admin/settings", "PUT", values);
+
+export const getPlans = () => api<Plan[]>("/admin/plans");
+export const savePlans = (plans: Plan[]) => api<Plan[]>("/admin/plans", "PUT", plans);
+
+export const listOrganizations = (search: string) =>
+  api<AdminOrganization[]>(`/admin/organizations?search=${encodeURIComponent(search)}`);
+export const changePlan = (orgId: string, plan: string) =>
+  api<void>(`/billing/plan?org_id=${orgId}`, "POST", { plan });
+
+export interface ManualPayment {
+  id: string;
+  reference: string;
+  organization: string;
+  email: string | null;
+  plan: string;
+  amount: number;
+  currency: string;
+  status: "pending" | "active" | "past_due";
+  period_end: string | null;
+  created_at: string;
+}
+
+export const listManualPayments = () => api<ManualPayment[]>("/admin/manual-payments");
+export const recordManualPayment = (id: string) =>
+  api<ManualPayment[]>(`/admin/manual-payments/${id}/record`, "POST");

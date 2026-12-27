@@ -15,14 +15,21 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user
 from core.database import get_db_session
+from core.rbac import verify_project_access
 from core.qa_engine import generate_report
+
+# Projects of the organizations a user belongs to
+VISIBLE_PROJECTS = (
+    "project_id IN (SELECT p.id FROM projects p "
+    "JOIN org_members om ON om.org_id = p.org_id WHERE om.user_id = :uid) "
+)
 
 router = APIRouter(prefix="/qa", tags=["v1-qa"])
 
@@ -111,6 +118,7 @@ async def get_qa_report_v1(
     Returns the most recent QA analysis including severity score,
     pass/fail status, and detailed results.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
     result = await session.execute(
         text(
             "SELECT id, project_id, severity_score, passed, summary, details, created_at "
@@ -145,6 +153,7 @@ async def trigger_qa_run_v1(
     Runs all configured QA checks against the project and generates
     a comprehensive report with severity scoring.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="member")
     try:
         report = await generate_report(project_id, session)
         return TriggerQAResponse(
@@ -155,7 +164,7 @@ async def trigger_qa_run_v1(
             summary=report["summary"],
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"QA run failed: {str(exc)}")
+        raise HTTPException(status_code=500, detail="QA run failed")
 
 
 @router.get("/projects/{project_id}/history", response_model=QAHistoryResponse)
@@ -171,6 +180,7 @@ async def get_qa_history_v1(
     Returns a timeline of past QA runs, showing severity scores
     and pass/fail status over time.
     """
+    await verify_project_access(session, user["user_id"], project_id, minimum_role="viewer")
     result = await session.execute(
         text(
             "SELECT id, project_id, severity_score, passed, summary, created_at "
@@ -200,7 +210,7 @@ async def get_qa_summary_v1(
     user: dict = Depends(get_current_user),
 ) -> QASummaryResponse:
     """
-    Aggregate QA statistics across all projects.
+    Aggregate QA statistics across the caller's projects.
 
     Returns overall pass/fail counts, average severity score,
     and daily trends for the last 30 days.
@@ -208,8 +218,9 @@ async def get_qa_summary_v1(
     latest = await session.execute(
         text(
             "SELECT DISTINCT ON (project_id) project_id, severity_score, passed, created_at "
-            "FROM qa_reports ORDER BY project_id, created_at DESC"
-        )
+            "FROM qa_reports WHERE " + VISIBLE_PROJECTS + "ORDER BY project_id, created_at DESC"
+        ),
+        {"uid": user["user_id"]},
     )
     rows = latest.fetchall()
 
@@ -224,9 +235,10 @@ async def get_qa_summary_v1(
             "AVG(severity_score) as avg_severity, "
             "SUM(CASE WHEN passed THEN 1 ELSE 0 END) as passing "
             "FROM qa_reports "
-            "WHERE created_at >= NOW() - INTERVAL '30 days' "
+            "WHERE created_at >= NOW() - INTERVAL '30 days' AND " + VISIBLE_PROJECTS +
             "GROUP BY DATE(created_at) ORDER BY day DESC"
-        )
+        ),
+        {"uid": user["user_id"]},
     )
     trend_rows = trend.fetchall()
 

@@ -4,16 +4,15 @@ import { Lightbulb, Sparkles } from "lucide-react";
 import { useState } from "react";
 
 const EXAMPLE_PROMPTS = [
-  "Build a REST API for an e-commerce store with user auth, product catalog, and order management",
-  "Create a SaaS dashboard with real-time analytics, team management, and subscription billing",
-  "Develop a microservices architecture for a food delivery app with tracking and payments",
-  "Design a full-stack social media platform with posts, comments, and real-time notifications",
+  "A task board for a small team: tasks with an assignee, due date and priority, moved between To do, Doing and Done",
+  "An appointment book for a salon: customers, services with prices, and a daily schedule that prevents double bookings",
+  "An inventory tracker for a shop: products, stock received and sold, and a list of items running low",
+  "An expense tracker: expenses by category and month, with totals and a monthly budget per category",
 ];
 
 interface PromptInputProps {
   value: string;
   onChange: (value: string) => void;
-  onAnalyze?: () => void;
   placeholder?: string;
   label?: string;
 }
@@ -21,7 +20,6 @@ interface PromptInputProps {
 export default function PromptInput({
   value,
   onChange,
-  onAnalyze,
   placeholder = "Describe what you want to build...",
   label = "Project Prompt",
 }: PromptInputProps) {
@@ -30,7 +28,7 @@ export default function PromptInput({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <label className="text-sm font-medium text-zinc-300">{label}</label>
+        <label htmlFor="prompt" className="text-sm font-medium text-zinc-300">{label}</label>
         <button
           type="button"
           onClick={() => setShowExamples(!showExamples)}
@@ -42,6 +40,9 @@ export default function PromptInput({
       </div>
 
       <textarea
+        id="prompt"
+        required
+        maxLength={8000}
         rows={5}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -67,16 +68,6 @@ export default function PromptInput({
             </button>
           ))}
         </div>
-      )}
-
-      {onAnalyze && value.length > 10 && (
-        <button
-          type="button"
-          onClick={onAnalyze}
-          className="px-4 py-2 rounded-lg bg-zinc-800 text-sm text-zinc-300 hover:bg-zinc-700 hover:text-white transition-colors"
-        >
-          Analyze Prompt
-        </button>
       )}
     </div>
   );

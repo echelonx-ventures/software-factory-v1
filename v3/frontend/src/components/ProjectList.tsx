@@ -1,16 +1,8 @@
 "use client";
 
 import ProjectCard from "./ProjectCard";
+import type { Project } from "@/lib/api";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-
-interface Project {
-  id: string;
-  name: string;
-  status: string;
-  created_at: string;
-  cost: number;
-  module_count?: number;
-}
 
 interface ProjectListProps {
   projects: Project[];
@@ -44,8 +36,6 @@ export default function ProjectList({
             name={p.name}
             status={p.status}
             createdAt={p.created_at}
-            cost={p.cost}
-            moduleCount={p.module_count}
           />
         ))}
       </div>

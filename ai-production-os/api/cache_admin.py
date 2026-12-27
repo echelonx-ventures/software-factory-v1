@@ -14,9 +14,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from core.rbac import require_platform_admin
 from core.cache import (
     clear_all,
     list_keys,
@@ -25,7 +26,11 @@ from core.cache import (
     health_check,
 )
 
-router = APIRouter(prefix="/admin/cache", tags=["admin-cache"])
+router = APIRouter(
+    prefix="/admin/cache",
+    tags=["admin-cache"],
+    dependencies=[Depends(require_platform_admin)],
+)
 
 
 # ---------------------------------------------------------------------------

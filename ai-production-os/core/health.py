@@ -1,13 +1,12 @@
 """
 Health check utilities for real dependency verification.
 
-Provides health checks for PostgreSQL, Redis, Ollama, and disk space.
+Provides health checks for PostgreSQL, Redis, and disk space.
 """
 
 import os
 import time
 import shutil
-import json
 from typing import Dict, Any, Optional
 
 import structlog
@@ -38,6 +37,7 @@ def _check_postgres(
             import psycopg2
             config = db_config or {
                 "host": os.getenv("DB_HOST", "postgres"),
+                "port": os.getenv("DB_PORT", "5432"),
                 "dbname": os.getenv("DB_NAME", "ai_os"),
                 "user": os.getenv("DB_USER", "postgres"),
                 "password": os.getenv("DB_PASSWORD", "postgres"),
@@ -73,6 +73,8 @@ def _check_redis(
             redis_client = redis.Redis(
                 host=os.getenv("REDIS_HOST", "redis"),
                 port=int(os.getenv("REDIS_PORT", "6379")),
+                password=os.getenv("REDIS_PASSWORD") or None,
+                socket_connect_timeout=3,
                 decode_responses=True,
             )
         result = redis_client.ping()
@@ -84,39 +86,6 @@ def _check_redis(
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
         logger.error("health_check_failed", check="redis", error=str(e))
         return {"status": "error", "latency_ms": latency_ms, "detail": "Redis connection failed"}
-
-
-def _check_ollama(
-    base_url: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Check Ollama availability by listing loaded models.
-
-    Args:
-        base_url: Ollama API base URL (default: http://localhost:11434)
-    """
-    start = time.perf_counter()
-    url = base_url or os.getenv("OLLAMA_URL", "http://localhost:11434")
-    try:
-        import urllib.request
-        req = urllib.request.Request(f"{url}/api/tags")
-        resp = urllib.request.urlopen(req, timeout=5)
-        data = json.loads(resp.read())
-        models = [m.get("name") for m in data.get("models", [])]
-        latency_ms = round((time.perf_counter() - start) * 1000, 2)
-        return {
-            "status": "ok",
-            "latency_ms": latency_ms,
-            "models_available": models,
-        }
-    except Exception as e:
-        latency_ms = round((time.perf_counter() - start) * 1000, 2)
-        logger.error("health_check_failed", check="ollama", error=str(e))
-        return {
-            "status": "error",
-            "latency_ms": latency_ms,
-            "detail": "Ollama not available",
-        }
 
 
 def _check_disk(
@@ -151,7 +120,6 @@ def get_health_response(
     postgres_config: Optional[Dict[str, str]] = None,
     redis_client=None,
     db_connection_func=None,
-    ollama_url: Optional[str] = None,
     disk_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -176,9 +144,6 @@ def get_health_response(
     # Redis
     checks["redis"] = _check_redis(redis_client=redis_client)
 
-    # Ollama
-    checks["ollama"] = _check_ollama(base_url=ollama_url)
-
     # Disk
     checks["disk"] = _check_disk(path=disk_path)
 
@@ -186,7 +151,7 @@ def get_health_response(
     statuses = [c.get("status") for c in checks.values()]
     if all(s == "ok" for s in statuses):
         overall = "healthy"
-    elif any(s == "error" for s in statuses):
+    elif any(checks[k]["status"] == "error" for k in ("database", "redis")):
         overall = "unhealthy"
     else:
         overall = "degraded"

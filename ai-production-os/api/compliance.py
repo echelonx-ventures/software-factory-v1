@@ -115,16 +115,10 @@ async def get_export_status(
 ) -> Dict[str, Any]:
     """Get the status of a data export request."""
     result = await export_data_request(session, export_id)
-    if result is None:
+    if result is None or result["user_id"] != user["user_id"]:
         raise HTTPException(
             status_code=404, detail="Export not found or expired"
         )
-
-    # Verify the requesting user owns this export
-    if result["user_id"] != user["user_id"]:
-        # Also check if it's an org export
-        pass  # Allow org admins to access org exports
-
     return result
 
 
@@ -181,7 +175,7 @@ async def get_deletion_request_status(
 ) -> Dict[str, Any]:
     """Get the status of a deletion request."""
     result = await get_deletion_status(session, request_id)
-    if result is None:
+    if result is None or result["user_id"] != user["user_id"]:
         raise HTTPException(
             status_code=404, detail="Deletion request not found"
         )
@@ -195,6 +189,9 @@ async def cancel_deletion_request(
     user: dict = Depends(get_current_user),
 ) -> Dict[str, Any]:
     """Cancel a pending deletion request."""
+    request = await get_deletion_status(session, request_id)
+    if request is None or request["user_id"] != user["user_id"]:
+        raise HTTPException(status_code=404, detail="Deletion request not found")
     cancelled = await cancel_deletion(session, request_id)
     if not cancelled:
         raise HTTPException(

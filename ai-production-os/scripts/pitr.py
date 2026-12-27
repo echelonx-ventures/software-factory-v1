@@ -299,9 +299,9 @@ def pitr_restore(
             recovery_conf["recovery_target"] = "latest"
 
         # Generate recovery configuration
+        wal_archive = os.getenv("WAL_ARCHIVE_DIR", "/var/lib/postgresql/wal_archive")
         recovery_sql_parts = [
-            "ALTER SYSTEM SET restore_command = "
-            f"'cp {os.getenv(\"WAL_ARCHIVE_DIR\", \"/var/lib/postgresql/wal_archive\")}/%f %p';",
+            f"ALTER SYSTEM SET restore_command = 'cp {wal_archive}/%f %p';",
         ]
 
         if target_time:

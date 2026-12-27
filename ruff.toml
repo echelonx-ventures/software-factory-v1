@@ -1,0 +1,20 @@
+target-version = "py311"
+
+# Earlier tests, written against an in-memory database the code never supported.
+# They have never passed and CI does not run them; see .github/workflows/ci.yml.
+extend-exclude = [
+    "ai-production-os/tests/test_api_*.py",
+    "ai-production-os/tests/test_billing.py",
+    "ai-production-os/tests/test_e2e.py",
+    "ai-production-os/tests/test_load.py",
+    "ai-production-os/tests/test_models.py",
+    "ai-production-os/tests/test_repositories.py",
+    "ai-production-os/tests/test_teams.py",
+    "ai-production-os/tests/test_template_engine.py",
+    "ai-production-os/tests/test_webhooks.py",
+]
+
+[lint]
+# Only real errors: broken syntax, undefined names, comparisons that are always
+# true or false. Style is not checked.
+select = ["E9", "F63", "F7", "F82"]

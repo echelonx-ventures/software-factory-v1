@@ -14,16 +14,16 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from jose import JWTError, jwt
-from passlib.hash import argon2id
+import jwt
+from passlib.hash import argon2
+
+from auth.settings import ALGORITHM, SECRET_KEY
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-SECRET_KEY: str = os.environ.get("JWT_SECRET_KEY", "dev-secret-change-me")
 ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
 REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.environ.get("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
-ALGORITHM: str = "HS256"
 
 
 # ---------------------------------------------------------------------------
@@ -32,12 +32,12 @@ ALGORITHM: str = "HS256"
 
 def hash_password(password: str) -> str:
     """Hash a password using argon2id."""
-    return argon2id.hash(password)
+    return argon2.using(type="ID").hash(password)
 
 
 def verify_password(password: str, hash: str) -> bool:
     """Verify a password against an argon2id hash."""
-    return argon2id.verify(password, hash)
+    return argon2.verify(password, hash)
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ def _create_jwt(payload: dict, expires_delta: timedelta) -> str:
 
 
 def _decode_jwt(token: str) -> dict:
-    """Decode and validate a JWT. Raises JWTError on failure."""
+    """Decode and validate a JWT. Raises jwt.PyJWTError on failure."""
     return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
 
 
@@ -83,20 +83,20 @@ def create_access_token(user_id: str, org_id: Optional[str] = None, mfa_verified
     return _create_jwt(payload, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
 
 
-def verify_token(token: str) -> dict:
+def verify_token(token: str, expected_type: str = "access") -> dict:
     """
-    Verify a JWT access token and return its payload.
+    Verify a JWT of the expected type and return its payload.
 
     Returns:
         dict with at least ``user_id`` (``sub``), ``mfa_verified``, and
         optionally ``org_id``.
 
     Raises:
-        JWTError: If the token is invalid or expired.
+        jwt.PyJWTError: If the token is invalid or expired.
     """
     payload = _decode_jwt(token)
-    if payload.get("type") != "access":
-        raise JWTError("Invalid token type: expected 'access'")
+    if payload.get("type") != expected_type:
+        raise jwt.InvalidTokenError(f"Invalid token type: expected '{expected_type}'")
     # Map ``sub`` to ``user_id`` for convenience
     payload["user_id"] = payload.get("sub")
     return payload
@@ -106,7 +106,7 @@ def verify_token(token: str) -> dict:
 # Refresh tokens (7 days) with rotation
 # ---------------------------------------------------------------------------
 
-def _hash_token(token: str) -> str:
+def hash_token(token: str) -> str:
     """SHA-256 hash of a token for safe DB storage."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -126,7 +126,7 @@ def create_refresh_token(user_id: str) -> tuple[str, dict]:
 
     record = {
         "user_id": user_id,
-        "token_hash": _hash_token(raw_token),
+        "token_hash": hash_token(raw_token),
         "jti": jti,
         "expires_at": expires_at,
     }
@@ -137,6 +137,7 @@ def refresh_access_token(
     refresh_token: str,
     *,
     old_record: dict,
+    org_id: Optional[str] = None,
 ) -> tuple[str, dict, str]:
     """
     Rotate a refresh token: invalidate the old one, issue a new one.
@@ -150,11 +151,11 @@ def refresh_access_token(
         Tuple of (new_access_token, new_refresh_record_dict, new_raw_refresh_token).
 
     Raises:
-        JWTError: If the provided refresh token does not match the stored hash.
+        jwt.PyJWTError: If the provided refresh token does not match the stored hash.
     """
-    provided_hash = _hash_token(refresh_token)
+    provided_hash = hash_token(refresh_token)
     if provided_hash != old_record["token_hash"]:
-        raise JWTError("Refresh token hash mismatch — possible token reuse detected")
+        raise jwt.InvalidTokenError("Refresh token hash mismatch — possible token reuse detected")
 
     old_jti = old_record["jti"]
     user_id = old_record["user_id"]
@@ -162,7 +163,7 @@ def refresh_access_token(
     # Generate new tokens
     new_raw_token, new_record = create_refresh_token(user_id)
     new_record["replaced_by"] = None  # will be set after insert
-    new_access = create_access_token(user_id)
+    new_access = create_access_token(user_id, org_id=org_id)
 
     # Mark old token as revoked and replaced
     old_record["revoked"] = True

@@ -26,6 +26,9 @@ from api.v1.cost import router as cost_router
 from api.v1.audit import router as audit_router
 from api.v1.billing import router as billing_router
 from api.v1.teams import router as teams_router
+from api.v1.admin import router as admin_router
+from api.v1.payments import router as payments_router
+from api.v1.site import router as site_router
 
 # Create the v1 aggregation router
 router = APIRouter()
@@ -39,3 +42,6 @@ router.include_router(cost_router)
 router.include_router(audit_router)
 router.include_router(billing_router)
 router.include_router(teams_router)
+router.include_router(admin_router)
+router.include_router(site_router)
+router.include_router(payments_router)

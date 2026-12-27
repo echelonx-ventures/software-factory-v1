@@ -14,13 +14,16 @@ Dependencies:
 
 from __future__ import annotations
 
+import hashlib
 import os
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.auth_core import REFRESH_TOKEN_EXPIRE_DAYS
 from core.models import Session
 
 # ---------------------------------------------------------------------------
@@ -91,8 +94,9 @@ async def create_session(
 
     session_id = str(uuid_mod.uuid4())
     now = datetime.now(timezone.utc)
-    session_token = token or str(uuid_mod.uuid4())
-    expires = expires_at or datetime.now(timezone.utc)
+    # Only a hash is stored: a leaked sessions table must not yield usable tokens
+    session_token = hashlib.sha256((token or str(uuid_mod.uuid4())).encode()).hexdigest()
+    expires = expires_at or now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
 
     # Check session count and enforce limit
     result = await db.execute(
@@ -205,10 +209,14 @@ async def revoke_session(db: AsyncSession, user_id: str, session_id: str) -> boo
 
     result = await db.execute(
         update(Session)
-        .where(text("id = :sid AND user_id = :uid AND expires_at > NOW()"))
+        .where(
+            Session.id == uuid.UUID(session_id),
+            Session.user_id == uuid.UUID(user_id),
+            Session.expires_at > datetime.now(timezone.utc),
+        )
         .values(expires_at=datetime.now(timezone.utc))
-        .returning(Session.id),
-        {"sid": session_id, "uid": user_id},
+        .returning(Session.id)
+        .execution_options(synchronize_session=False)
     )
     revoked = result.scalar() is not None
 
@@ -239,9 +247,9 @@ async def revoke_all_sessions(db: AsyncSession, user_id: str) -> int:
     now = datetime.now(timezone.utc)
     result = await db.execute(
         update(Session)
-        .where(text("user_id = :uid AND expires_at > NOW()"))
-        .values(expires_at=now),
-        {"uid": user_id},
+        .where(Session.user_id == uuid.UUID(user_id), Session.expires_at > now)
+        .values(expires_at=now)
+        .execution_options(synchronize_session=False)
     )
     count = result.rowcount or 0
 
