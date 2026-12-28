@@ -14,7 +14,7 @@ import pytest
 from platform_config import tax
 from platform_config.places import check_gstin
 from platform_config.tax import Rule
-from test_payments import customer, fake, providers  # noqa: F401
+from test_payments import customer, fake, inbox, providers  # noqa: F401
 from test_platform_config import admin, pytestmark as needs_api  # noqa: F401
 
 GST = [{"name": "CGST", "percent": "9"}, {"name": "SGST", "percent": "9"}]
@@ -152,7 +152,7 @@ def test_from_details_to_invoice(taxed, admin, providers, fake):  # noqa: F811
 
 
 @needs_api
-def test_places_are_treated_differently(taxed, admin, providers):  # noqa: F811
+def test_places_are_treated_differently(taxed, admin, providers, inbox):  # noqa: F811
     buyer = customer()
     totals = {}
     for country, region in (("IN", "29"), ("US", ""), ("DE", "")):
@@ -168,3 +168,5 @@ def test_places_are_treated_differently(taxed, admin, providers):  # noqa: F811
     invoice_id = buyer.billing()["payments"][0]["invoice"]["id"]
     invoice = admin.ok("GET", f"/api/v1/admin/invoices/{invoice_id}")
     assert invoice["reverse_charge"] and invoice["taxes"] == [] and invoice["note"] == "Reverse charge"
+    mail = inbox.to(buyer.email, 1)[0]
+    assert f"Invoice {invoice['number']}: https://example.com/invoices/{invoice_id}" in mail

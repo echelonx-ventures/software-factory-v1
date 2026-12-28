@@ -31,6 +31,10 @@ Add `--profile monitoring` for Prometheus, Loki and Grafana.
 New customers confirm their email address with a code before they can build or pay, once an email
 provider is set up.
 
+With an email provider, administrators also get an email when a customer orders with a manual payment,
+and customers get one for every confirmed payment, saying until when their plan is active. Turn either
+off under **Admin > Settings > Payments**.
+
 ## Tax and invoices
 
 Turn tax on under **Admin > Settings > Tax and invoices** and set the rates under **Admin > Tax**.
@@ -109,6 +113,8 @@ API_URL=http://localhost:8000 SETUP_CODE=... python3 -m pytest \
 
 Paid plans follow the payment provider: `core/subscriptions.py` asks it for the real state
 when a webhook arrives, while a customer waits on the billing page, and every few minutes.
+Each payment is marked as announced in the transaction that saves it, and emailed after the commit
+(`core/payment_emails.py`): never twice, and not again if the mail server refuses it.
 
 Tax is worked out in `platform_config/tax.py` when a customer subscribes and kept with the
 subscription; `core/invoicing.py` issues the invoice in the same transaction that records a payment.

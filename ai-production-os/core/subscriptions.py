@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core import email_confirmation, invoicing
+from core import email_confirmation, invoicing, payment_emails
 from core.config_store import Provider, get_plan, load_providers, plans, setting
 from core.database import get_engine, get_session_context
 from platform_config import payments
@@ -129,6 +129,8 @@ async def start(session: AsyncSession, user_id: str, org_id: str, plan_code: str
         {"cid": checkout.checkout_id, "eid": checkout.external_id, "url": checkout.url, "id": sub_id},
     )
     await session.commit()
+    if provider.type == MANUAL:
+        payment_emails.order_placed(sub_id, reference(sub_id))
     return await get(session, sub_id)
 
 
@@ -190,7 +192,15 @@ async def _apply(session: AsyncSession, subscription_id: Any, state: State) -> N
             {"oid": org_id, "action": f"subscription_{state.status}", "id": subscription_id,
              "details": json.dumps({"plan": before.plan, "from": before.status})},
         )
+    unannounced: List[Any] = []
+    if state.status != "pending":  # a payment can be visible shortly before the plan starts
+        claimed = await session.execute(
+            text("UPDATE payments SET announced = TRUE WHERE subscription_id = :id AND NOT announced RETURNING id"),
+            {"id": subscription_id},
+        )
+        unannounced = list(claimed.scalars())
     await session.commit()
+    payment_emails.payments_received(subscription_id, unannounced)
     await _cancel_superseded(session, org_id)
 
 
