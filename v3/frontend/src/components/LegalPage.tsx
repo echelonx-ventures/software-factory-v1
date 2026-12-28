@@ -1,13 +1,17 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { getSite } from "@/lib/get-site";
-import { API_URL } from "@/lib/session";
+import { API_URL, forwardedFor } from "@/lib/session";
 
 export type LegalPageName = "terms" | "privacy" | "refunds";
 
 async function load(page: LegalPageName): Promise<{ title: string; text: string } | null> {
-  const res = await fetch(`${API_URL}/api/v1/site/legal/${page}`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/v1/site/legal/${page}`, {
+    cache: "no-store",
+    headers: forwardedFor(await headers()),
+  });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`The API returned ${res.status}`);
   return (await res.json()).data;

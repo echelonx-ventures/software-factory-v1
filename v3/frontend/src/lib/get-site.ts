@@ -1,14 +1,14 @@
 import "server-only";
 import { cache } from "react";
-import { connection } from "next/server";
-import { API_URL } from "@/lib/session";
+import { headers } from "next/headers";
+import { API_URL, forwardedFor } from "@/lib/session";
 import type { Site } from "@/lib/site";
 
 /** Null when the API can't be reached. Read on every request, so changes show at once. */
 export const getSite = cache(async (): Promise<Site | null> => {
-  await connection();
+  const visitor = forwardedFor(await headers());
   try {
-    const res = await fetch(`${API_URL}/api/v1/site`, { cache: "no-store" });
+    const res = await fetch(`${API_URL}/api/v1/site`, { cache: "no-store", headers: visitor });
     if (!res.ok) throw new Error(`The API returned ${res.status}`);
     return (await res.json()).data;
   } catch (error) {

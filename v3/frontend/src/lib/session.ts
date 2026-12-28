@@ -44,13 +44,13 @@ export function forwardedFor(headers: Headers): Record<string, string> {
  */
 const refreshes = new Map<string, Promise<Tokens | null>>();
 
-export function refreshSession(refreshToken: string): Promise<Tokens | null> {
+export function refreshSession(refreshToken: string, visitor: Headers): Promise<Tokens | null> {
   const pending = refreshes.get(refreshToken);
   if (pending) return pending;
 
   const refresh = fetch(`${API_URL}/auth/refresh`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...forwardedFor(visitor) },
     body: JSON.stringify({ refresh_token: refreshToken }),
     cache: "no-store",
   }).then(async (res) => (res.ok ? ((await res.json()).data as Tokens) : null));
