@@ -57,6 +57,7 @@ export default function BillingPage() {
   /** Stays null for members who may not manage billing. */
   const [billing, setBilling] = useState<Billing | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
+  const [ordered, setOrdered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const orgId = user?.org_id;
@@ -111,6 +112,12 @@ export default function BillingPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const buy = (planCode: string, providerId: string) => {
+    if (!orgId) return;
+    setOrdered(true);
+    run(() => startCheckout(orgId, planCode, providerId));
   };
 
   const nameOf = (code: string) => plans.find((p) => p.code === code)?.name ?? code;
@@ -170,6 +177,7 @@ export default function BillingPage() {
             pending={pending}
             planName={nameOf(pending.plan)}
             busy={busy}
+            justOrdered={ordered}
             onCancel={() => run(() => cancelSubscription(pending.id))}
           />
         )}
@@ -215,8 +223,8 @@ export default function BillingPage() {
                       className={primaryButton}
                       disabled={busy}
                       onClick={() => {
-                        if (providers.length === 1 && !current && orgId) {
-                          run(() => startCheckout(orgId, option.code, providers[0].id));
+                        if (providers.length === 1 && !current) {
+                          buy(option.code, providers[0].id);
                         } else {
                           setChoosing(option.code);
                         }
@@ -225,7 +233,7 @@ export default function BillingPage() {
                       Choose {option.name}
                     </button>
                   )}
-                  {canBuy && choosing === option.code && orgId && (
+                  {canBuy && choosing === option.code && (
                     <div className="space-y-2">
                       {current && (
                         <p className="text-xs text-zinc-400">
@@ -237,7 +245,7 @@ export default function BillingPage() {
                         <button
                           key={provider.id}
                           disabled={busy}
-                          onClick={() => run(() => startCheckout(orgId, option.code, provider.id))}
+                          onClick={() => buy(option.code, provider.id)}
                           className={`${secondaryButton} w-full`}
                         >
                           Pay with {provider.name}
