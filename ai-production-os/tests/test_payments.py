@@ -15,12 +15,14 @@ import hmac
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from test_platform_config import HOST, Client, admin, pytestmark  # noqa: F401
+from test_platform_config import HOST, Client, FakeMail, admin, pytestmark  # noqa: F401
 
 DAY = 86400
 
@@ -165,6 +167,40 @@ def customer() -> Customer:
     return Customer().register()
 
 
+class Inbox(FakeMail):
+    def to(self, address, count):
+        """The emails to one address, once there are ``count``. Fails if more arrive."""
+        def found():
+            return [m for m in self.messages if f"To: {address}\r\n" in m]
+        deadline = time.monotonic() + 10
+        while len(found()) < count and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(1)  # one too many would arrive now
+        assert len(found()) == count, found()
+        return found()
+
+
+@pytest.fixture
+def inbox(admin):  # noqa: F811
+    """A working email provider, without which nothing is sent."""
+    before = admin.ok("GET", "/api/v1/admin/settings")
+    admin.ok("PUT", "/api/v1/admin/settings", {"confirm_email": False})
+    box = Inbox()
+    values = {"host": HOST, "port": box.port, "security": "none", "from_address": "hello@example.com"}
+    box.provider = admin.ok("POST", "/api/v1/admin/providers",
+                            {"kind": "email", "type": "smtp", "name": "Mail", "values": values})["id"]
+    box.values = values
+    yield box
+    admin.ok("DELETE", f"/api/v1/admin/providers/{box.provider}")
+    admin.ok("PUT", "/api/v1/admin/settings", before)
+
+
+def day(iso_or_time):
+    at = (datetime.fromisoformat(iso_or_time) if isinstance(iso_or_time, str)
+          else datetime.fromtimestamp(iso_or_time, timezone.utc)).astimezone(timezone.utc)
+    return f"{at.day} {at:%B %Y}"
+
+
 def webhook(provider_id, body, headers):
     return Client().http.post(f"/api/v1/payments/webhook/{provider_id}", content=body, headers=headers).status_code
 
@@ -282,3 +318,99 @@ def test_rules(admin, providers):  # noqa: F811
     assert status == 400 and "Turn it off" in message
     listing = admin.http.get("/api/v1/admin/providers").text
     assert not any(secret in listing for secret in ("sk_test_good", "whsec_s", "whsec_r"))
+
+
+def test_emails_about_a_manual_order(admin, providers, inbox):  # noqa: F811
+    buyer = customer()
+    pending = buyer.buy("pro", providers["manual"])["pending"]
+    buyer.buy("pro", providers["manual"])  # clicked twice: still one order
+    workspace = next(o["name"] for o in admin.ok("GET", f"/api/v1/admin/organizations?search={buyer.email}"))
+    order = inbox.to(admin.email, 1)[0]
+    for part in (workspace, buyer.email, "Plan: Pro", "49.00 USD", pending["reference"], "https://example.com/admin/payments"):
+        assert part in order
+    inbox.to(buyer.email, 0)  # nothing was paid yet
+
+    record = f"/api/v1/admin/manual-payments/{pending['id']}/record"
+    for months in (1, 2):  # the first payment and a renewal
+        admin.ok("POST", record)
+        mail = inbox.to(buyer.email, months)[-1]
+        assert f"Your Pro plan is active until {day(buyer.billing()['current']['period_end'])}." in mail
+        assert "49.00 USD" in mail and "https://example.com/billing" in mail and "/invoices/" not in mail
+    inbox.to(admin.email, 1)
+
+
+def test_provider_payments_are_announced_once(admin, providers, fake, inbox):  # noqa: F811
+    buyer = customer()
+    pending = buyer.buy("pro", providers["stripe"])["pending"]
+    sid = fake.pay_stripe(pending["checkout_url"].rsplit("/", 1)[1])
+    body = json.dumps({"data": {"object": {"id": pending["checkout_url"].rsplit("/", 1)[1], "subscription": sid}}}).encode()
+
+    def notice_payment():
+        """The customer's page and several webhooks at the same moment."""
+        time.sleep(4.1)
+        with ThreadPoolExecutor() as pool:
+            hooks = [pool.submit(webhook, providers["stripe"], body, stripe_headers(body)) for _ in range(5)]
+            page = pool.submit(buyer.call, "POST", f"/api/v1/billing/subscriptions/{pending['id']}/refresh")
+            assert [h.result() for h in hooks] == [200] * 5 and page.result()[0] == 200
+
+    notice_payment()
+    end = fake.subs[sid]["items"]["data"][0]["current_period_end"]
+    assert f"Your Pro plan is active until {day(end)}." in inbox.to(buyer.email, 1)[0]
+    inbox.to(admin.email, 0)  # only manual orders need an administrator
+
+    fake.subs[sid]["invoices"].append({**fake.subs[sid]["invoices"][0], "id": f"in_{sid}_2"})
+    fake.subs[sid]["items"]["data"][0]["current_period_end"] = end + 30 * DAY
+    notice_payment()
+    assert f"Your Pro plan is active until {day(end + 30 * DAY)}." in inbox.to(buyer.email, 2)[1]
+
+    # A status we don't know counts as pending; coming back from it is no new payment
+    for status in ("paused", "active"):
+        fake.subs[sid]["status"] = status
+        assert webhook(providers["stripe"], body, stripe_headers(body)) == 200
+    inbox.to(buyer.email, 2)
+
+    # A payment noticed after the end must not promise a plan
+    fake.subs[sid]["invoices"].append({**fake.subs[sid]["invoices"][0], "id": f"in_{sid}_3"})
+    fake.subs[sid]["status"] = "canceled"
+    assert webhook(providers["stripe"], body, stripe_headers(body)) == 200
+    late = inbox.to(buyer.email, 3)[2]
+    assert "49.00 USD" in late and "active until" not in late
+
+
+def test_payment_seen_before_the_plan_starts(providers, fake, inbox):
+    buyer = customer()
+    pending = buyer.buy("pro", providers["razorpay"])["pending"]
+    sid = pending["checkout_url"].rsplit("/", 1)[1]
+    now = int(time.time())
+    fake.subs[sid].update(status="authenticated", current_end=now + 30 * DAY, invoices=[
+        {"id": "inv_1", "status": "paid", "paid_at": now, "amount_paid": 4900, "currency": "USD", "short_url": "https://r"}])
+    assert buyer.refresh(pending)["pending"]
+    inbox.to(buyer.email, 0)
+    fake.subs[sid]["status"] = "active"
+    buyer.refresh(pending)
+    assert f"active until {day(now + 30 * DAY)}." in inbox.to(buyer.email, 1)[0]
+
+
+def test_payment_emails_can_be_turned_off(admin, providers, inbox):  # noqa: F811
+    admin.ok("PUT", "/api/v1/admin/settings", {"email_manual_orders": False, "email_payments": False})
+    buyer = customer()
+    pending = buyer.buy("pro", providers["manual"])["pending"]
+    record = f"/api/v1/admin/manual-payments/{pending['id']}/record"
+    admin.ok("POST", record)
+    inbox.to(buyer.email, 0)
+    inbox.to(admin.email, 0)
+    admin.ok("PUT", "/api/v1/admin/settings", {"email_payments": True})
+    admin.ok("POST", record)
+    assert inbox.to(buyer.email, 1)[0].count("49.00 USD") == 1  # not the earlier payment again
+
+
+def test_failing_mail_server_does_not_stop_a_purchase(admin, providers, inbox):  # noqa: F811
+    admin.ok("PUT", f"/api/v1/admin/providers/{inbox.provider}",
+             {"name": "Mail", "values": {**inbox.values, "port": 1}, "enabled": True})
+    assert not admin.ok("POST", f"/api/v1/admin/providers/{inbox.provider}/test")["ok"]
+    buyer = customer()
+    pending = buyer.buy("pro", providers["manual"])["pending"]
+    admin.ok("POST", f"/api/v1/admin/manual-payments/{pending['id']}/record")
+    assert buyer.plan == "pro" and len(buyer.billing()["payments"]) == 1
+    assert Client().ok("GET", "/api/v1/site")
+    inbox.to(buyer.email, 0)

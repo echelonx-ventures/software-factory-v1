@@ -288,6 +288,12 @@ SETTING_GROUPS: List[Dict[str, Any]] = [
             _field("payment_grace_days", "Days to wait for a late manual payment", "integer", default=3, min=0, max=60,
                    required=True, help="Then the customer goes back to the starting plan. Stripe and Razorpay use the "
                                        "retry rules of your account there."),
+            _field("email_manual_orders", "Email administrators about new manual orders", "boolean", default=True,
+                   help="Sent when a customer chooses a payment you confirm yourself, such as a bank transfer. "
+                        "Needs an email provider."),
+            _field("email_payments", "Email customers when their payment is confirmed", "boolean", default=True,
+                   help="Says until when their plan is active, and links to the invoice if there is one. Sent for "
+                        "the first payment and for every renewal. Needs an email provider."),
         ],
     },
     {
