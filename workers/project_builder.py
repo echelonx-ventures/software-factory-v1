@@ -171,9 +171,13 @@ def _spec_prompt(name: str, request: str) -> str:
     return (
         f"Project name: {name}\n\n<customer_request>\n{request}\n</customer_request>\n\n"
         "Plan the application as JSON. Keep it to the core of what was asked, at most 5 "
-        "entities and 20 endpoints. All endpoint paths start with /api/. In not_included, list "
-        "anything the customer asked for that this stack cannot really provide (for example "
-        "live payments, sending email, or native mobile apps); use an empty list if nothing.\n\n"
+        "entities and 20 endpoints. All endpoint paths start with /api/. Data is kept in an "
+        "SQLite file and survives restarts.\n"
+        "The customer reads not_included as the list of their own requests that were left out. "
+        "Put something there only if the customer request asks for it and this stack cannot "
+        "really provide it (for example live payments, sending email, or native mobile apps). "
+        "Never list things the customer did not mention, such as accounts or exports. When "
+        "everything they asked for is covered, use an empty list.\n\n"
         f"Reply with one JSON object matching this JSON Schema, and nothing else:\n{json.dumps(SPEC_SCHEMA)}"
     )
 
