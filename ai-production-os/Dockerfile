@@ -14,4 +14,6 @@ ENV APP_DATA_DIR=/data \
     OUTPUTS_DIR=/data/outputs
 EXPOSE 8000
 
-CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8000", "--workers", "4", "main:app"]
+# Keeps idle connections far longer than the website does (4 seconds). With the default of 2, the
+# website could reuse one just as it was being closed, and that request failed.
+CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8000", "--workers", "4", "--keep-alive", "75", "main:app"]

@@ -43,7 +43,7 @@ async function handler(
 
     if (upstream.status === 401) {
       const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
-      renewed = refreshToken ? await refreshSession(refreshToken) : null;
+      renewed = refreshToken ? await refreshSession(refreshToken, request.headers) : null;
       if (renewed) upstream = await send(renewed.access_token);
     }
 
